@@ -4,9 +4,6 @@ members = [
     "api-client",
     "bookshelf",
     "echocache", "formdata",
-    "oath", "ogateway", "olite", "otool", "ovalkey",
-    "ott",
-    "otunnel",
     "secret",
     "services/b2-client",
     "services/linode",
@@ -20,7 +17,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.10.0"
+version = "0.11.0"
 rust-version = "1.90"
 edition = "2024"
 license = "MIT"
