@@ -2,9 +2,11 @@
 
 use std::sync::Arc;
 
+use api_client::response::ResponseExt as _;
 use api_client::{ApiClient, Authentication};
 use camino::Utf8Path;
 use dashmap::DashMap;
+use http_body_util::BodyExt as _;
 
 use futures::StreamExt;
 use hyperdriver::Body;
@@ -19,6 +21,7 @@ use crate::application::B2ApplicationKey;
 use crate::application::{AuthenticationError, B2Authorization};
 use crate::errors::B2ErrorCode;
 use crate::errors::B2RequestError;
+use crate::retry::backoff;
 
 use super::B2_DEFAULT_CONCURRENCY;
 use super::B2_STORAGE_NAME;
@@ -157,13 +160,51 @@ impl B2Client {
         remote: &Utf8Path,
         local: &mut Writer<'_>,
     ) -> Result<(), StorageError> {
-        let stream = auth!(self.b2_download_file_by_name(bucket, remote)).await?;
+        let response = auth!(self.b2_download_file_by_name(bucket, remote)).await?;
 
-        let mut src =
-            tokio_util::io::StreamReader::new(stream.map(|s| s.map_err(io::Error::other)));
-        tokio::io::copy(&mut src, local)
-            .await
-            .map_err(io_error_to_storage)?;
+        let header = |name| response.headers().get(name)?.to_str().ok();
+        let file_id = header("x-bz-file-id").map(str::to_owned);
+        let length: Option<u64> = header("content-length").and_then(|value| value.parse().ok());
+
+        let mut stream = response.into_response().into_body().into_data_stream();
+        let mut written = 0;
+        let mut progressed = false;
+        let mut retries = backoff();
+
+        while let Some(chunk) = stream.next().await {
+            let error = match chunk {
+                Ok(chunk) => {
+                    local.write_all(&chunk).await.map_err(io_error_to_storage)?;
+                    written += chunk.len() as u64;
+                    progressed = true;
+                    continue;
+                }
+                Err(error) => error,
+            };
+
+            if length == Some(written) {
+                break;
+            }
+
+            // The limit is on consecutive failures, so that a large download can
+            // survive more interruptions than a single request.
+            if std::mem::take(&mut progressed) {
+                retries = backoff();
+            }
+
+            let (Some(file_id), Some(wait)) = (&file_id, retries.next_delay(None)) else {
+                return Err(io_error_to_storage(io::Error::other(error)));
+            };
+
+            tracing::debug!(%written, %error, "resuming download");
+            tokio::time::sleep(wait).await;
+
+            stream = auth!(self.b2_resume_download(file_id, written))
+                .await?
+                .into_response()
+                .into_body()
+                .into_data_stream();
+        }
 
         local.flush().await.map_err(io_error_to_storage)?;
 
