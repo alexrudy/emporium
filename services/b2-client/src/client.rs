@@ -172,10 +172,9 @@ impl Driver for B2Client {
     }
 
     async fn metadata(&self, bucket: &str, remote: &Utf8Path) -> Result<Metadata, StorageError> {
-        let mut buckets = auth!(self.b2_list_buckets(String::from(bucket), None)).await?;
-
-        assert_eq!(buckets.len(), 1);
-        let bucket = buckets.pop().unwrap();
+        let bucket = auth!(self.get_bucket(bucket))
+            .await
+            .map_err(B2RequestError::unwrap_arc)?;
 
         let mut infos =
             auth!(self.b2_list_file_names(bucket.id(), Some(remote.to_string()), None)).await?;
@@ -252,10 +251,9 @@ impl Driver for B2Client {
         bucket: &str,
         prefix: Option<&Utf8Path>,
     ) -> Result<Vec<String>, StorageError> {
-        let mut buckets = auth!(self.b2_list_buckets(String::from(bucket), None)).await?;
-
-        assert_eq!(buckets.len(), 1);
-        let bucket = buckets.pop().unwrap();
+        let bucket = auth!(self.get_bucket(bucket))
+            .await
+            .map_err(B2RequestError::unwrap_arc)?;
 
         let infos =
             auth!(self.b2_list_file_names(bucket.id(), prefix.map(|p| p.to_string()), None))

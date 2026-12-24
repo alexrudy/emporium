@@ -268,8 +268,12 @@ impl B2Client {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use hyperdriver::service::SharedService;
     use serde_json::json;
+    use storage_driver::Driver as _;
+    use tower::ServiceExt as _;
 
     use crate::B2ApplicationKey;
     use crate::application::B2Authorization;
@@ -308,5 +312,54 @@ mod tests {
 
         let bucket = client.get_bucket("test").await.unwrap();
         assert_eq!(bucket.name(), "test");
+    }
+
+    #[tokio::test]
+    async fn driver_reuses_cached_bucket() {
+        let mut mock = api_client::mock::MockService::new();
+        mock.add(
+            "/b2api/v2/b2_list_buckets",
+            http::StatusCode::OK,
+            http::HeaderMap::new(),
+            serde_json::to_vec(&json! {
+                {
+                    "buckets": [
+                        {
+                            "bucketId": "test",
+                            "bucketName": "test",
+                            "bucketType": "allPrivate"
+                        }
+                    ]
+                }
+            })
+            .unwrap(),
+        );
+        mock.add(
+            "/b2api/v2/b2_list_file_names",
+            http::StatusCode::OK,
+            http::HeaderMap::new(),
+            serde_json::to_vec(&json!({ "files": [], "nextFileName": null })).unwrap(),
+        );
+
+        let lookups = Arc::new(AtomicUsize::new(0));
+        let counter = lookups.clone();
+        let service = mock.map_request(move |req: http::Request<hyperdriver::Body>| {
+            if req.uri().path().ends_with("b2_list_buckets") {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }
+            req
+        });
+
+        let client = B2Client::from_client_and_authorization(
+            SharedService::new(service),
+            B2Authorization::test(),
+            B2ApplicationKey::test(),
+        );
+
+        client.list("test", None).await.unwrap();
+        client.list("test", None).await.unwrap();
+        client.metadata("test", "missing".into()).await.unwrap_err();
+
+        assert_eq!(lookups.load(Ordering::SeqCst), 1);
     }
 }
