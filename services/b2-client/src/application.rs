@@ -1,7 +1,7 @@
 use std::env::VarError;
 use std::fmt;
 
-use api_client::response::ResponseBodyExt as _;
+use api_client::response::{Response, ResponseBodyExt as _};
 use api_client::uri::UriExtension as _;
 use api_client::{RequestExt as _, Secret};
 use http::{HeaderValue, Method};
@@ -11,8 +11,9 @@ use hyperdriver::service::ServiceExt;
 use serde::{Deserialize, Serialize};
 use storage_driver::StorageError;
 use thiserror::Error;
+use tower::retry::Retry;
 
-use crate::errors::B2Error;
+use crate::errors::{B2Error, B2ResponseExt as _};
 use crate::{B2Client, B2RequestError};
 
 const B2_APPLICATION_URL: &str = "https://api.backblazeb2.com/b2api/v2/b2_authorize_account";
@@ -38,6 +39,10 @@ pub enum AuthenticationErrorKind {
 
     #[error("Unauthorized for bucket {0}")]
     UnauthorizedBucket(Box<str>),
+
+    /// Any other error response from the B2 API.
+    #[error(transparent)]
+    Api(B2Error),
 }
 
 #[derive(Debug, Error)]
@@ -58,6 +63,7 @@ impl From<B2RequestError> for AuthenticationErrorKind {
         match value {
             B2RequestError::Serde(_, _) => panic!("{value}"),
             B2RequestError::B2(error) => error.into(),
+            B2RequestError::Body(error) => AuthenticationErrorKind::Body(error),
             B2RequestError::NoCredentials(bucket) => {
                 AuthenticationErrorKind::UnauthorizedBucket(bucket.into())
             }
@@ -71,7 +77,7 @@ impl From<B2Error> for AuthenticationErrorKind {
         match value.status_code() {
             StatusCode::BAD_REQUEST => AuthenticationErrorKind::BadRequest(value),
             StatusCode::UNAUTHORIZED => AuthenticationErrorKind::Unauthorized(value),
-            _ => panic!("Unexpected error status code: {value}"),
+            _ => AuthenticationErrorKind::Api(value),
         }
     }
 }
@@ -87,6 +93,11 @@ impl From<AuthenticationError> for StorageError {
             AuthenticationErrorKind::BadRequest(_) => StorageErrorKind::InvalidRequest,
             AuthenticationErrorKind::Unauthorized(_) => StorageErrorKind::PermissionDenied,
             AuthenticationErrorKind::UnauthorizedBucket(_) => StorageErrorKind::PermissionDenied,
+            AuthenticationErrorKind::Api(error) => match error.status_code() {
+                StatusCode::FORBIDDEN => StorageErrorKind::PermissionDenied,
+                StatusCode::SERVICE_UNAVAILABLE => StorageErrorKind::ServiceUnavailable,
+                _ => StorageErrorKind::Other,
+            },
         };
 
         StorageError::new("b2", kind, error)
@@ -300,11 +311,13 @@ impl B2ApplicationKey {
             .basic_auth(self.key_id.revealed(), Some(self.key.revealed()))
             .body(Body::empty())
             .unwrap();
+        let parts = request.parts();
 
-        let resp = client
+        let resp = Retry::new(crate::retry::backoff(), client.clone())
             .oneshot(request)
             .await
             .map_err(api_client::Error::Request)?;
+        let resp = Response::new(parts, resp).handle_errors().await?;
 
         let text = resp.text().await.map_err(AuthenticationErrorKind::Body)?;
         let auth = serde_json::from_str(&text)

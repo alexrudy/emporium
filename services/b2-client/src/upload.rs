@@ -5,7 +5,6 @@ use std::sync::Arc;
 use bytes::Bytes;
 use camino::Utf8PathBuf;
 use futures::FutureExt;
-use http::StatusCode;
 use storage_driver::Reader;
 use tokio::io::AsyncReadExt;
 use tokio::task::JoinHandle;
@@ -22,6 +21,7 @@ use tracing::Instrument;
 use crate::application::B2Authorization;
 use crate::file::FileID;
 use crate::file::{BzMime, FileInfo};
+use crate::retry::{backoff, is_retryable_upload};
 use crate::{B2Client, B2RequestError, bucket::BucketID, errors::B2ResponseExt};
 
 #[derive(Debug, Serialize)]
@@ -201,7 +201,7 @@ impl B2Uploader {
             .body(part.into())
             .expect("Failed to build upload request");
 
-        let _ = self.client.execute(request).await?;
+        self.client.execute(request).await?.handle_errors().await?;
 
         Ok(())
     }
@@ -214,8 +214,9 @@ impl B2Client {
 
         let body = GetUploadUrlBody { bucket_id: bucket };
 
-        let req = self.authorization().post("b2_get_upload_url", &body);
-        let resp = self.client.execute(req).await?;
+        let resp = self
+            .execute(self.authorization().post("b2_get_upload_url", &body))
+            .await?;
 
         let info: BucketUploadInfo = resp.deserialize().await?;
         Ok(B2Uploader {
@@ -225,13 +226,17 @@ impl B2Client {
     }
 
     #[tracing::instrument(level = "trace", skip_all, fields(file=%file))]
-    async fn b2_get_upload_part_url(&self, file: FileID) -> Result<B2Uploader, B2RequestError> {
+    pub(crate) async fn b2_get_upload_part_url(
+        &self,
+        file: FileID,
+    ) -> Result<B2Uploader, B2RequestError> {
         tracing::trace!("requesting part uploader");
 
         let body = GetUploadPartUrlBody { file_id: file };
 
-        let req = self.authorization().post("b2_get_upload_part_url", &body);
-        let resp = self.client.execute(req).await?;
+        let resp = self
+            .execute(self.authorization().post("b2_get_upload_part_url", &body))
+            .await?;
 
         let info: BucketUploadInfo = resp.deserialize().await?;
         Ok(B2Uploader {
@@ -253,8 +258,9 @@ impl B2Client {
             content_type: mime.map_or(BzMime::Auto, BzMime::Mime),
         };
 
-        let req = self.authorization().post("b2_start_large_file", &body);
-        let resp = self.client.execute(req).await?;
+        let resp = self
+            .execute(self.authorization().post("b2_start_large_file", &body))
+            .await?;
 
         let info: FileInfo = resp.deserialize().await?;
 
@@ -272,8 +278,9 @@ impl B2Client {
             part_sha1_array: shas,
         };
 
-        let req = self.authorization().post("b2_finish_large_file", &body);
-        let resp = self.client.execute(req).await?;
+        let resp = self
+            .execute(self.authorization().post("b2_finish_large_file", &body))
+            .await?;
 
         let info: FileInfo = resp.deserialize().await?;
         tracing::debug!(file=?info.id(), "finished large file upload");
@@ -287,8 +294,9 @@ impl B2Client {
             file_id: info.id().clone(),
         };
 
-        let req = self.authorization().post("b2_cancel_large_file", &body);
-        let resp = self.client.execute(req).await?;
+        let resp = self
+            .execute(self.authorization().post("b2_cancel_large_file", &body))
+            .await?;
 
         let info: FileInfo = resp.deserialize().await?;
         tracing::debug!(file=?info.id(), "cancelled large file upload");
@@ -325,7 +333,6 @@ impl B2Client {
         }
 
         tracing::trace!("Preparing upload");
-        let retries = self.uploads.retries;
         let file_id = info.id().clone();
         let mut uploader = self.b2_get_upload_part_url(file_id.clone()).await?;
         let client = self.clone();
@@ -342,32 +349,30 @@ impl B2Client {
                 .await
                 .expect("blocking thread")?;
 
-                for attempt in 1..=retries {
-                    tracing::trace!(%attempt, "uploading part");
+                // Hold the permit until this part is finished.
+                let _permit = permit;
+                let mut backoff = backoff();
+                loop {
+                    tracing::trace!("uploading part");
                     let body = hyperdriver::Body::from(buffer.clone());
                     match uploader
                         .b2_upload_part(body, part, digest.content_length(), digest.digest())
                         .await
                     {
-                        Ok(()) => {
-                            return Ok::<_, B2RequestError>(digest);
-                        }
-                        // Err(B2RequestError::Request(error)) if error.is_timeout() => {
-                        //     uploader.increase_timeout();
-                        // }
-                        Err(B2RequestError::B2(error))
-                            if error.status_code() == StatusCode::SERVICE_UNAVAILABLE =>
-                        {
-                            tokio::time::sleep(std::time::Duration::from_secs(attempt as u64))
-                                .await;
+                        Ok(()) => return Ok::<_, B2RequestError>(digest),
+                        Err(error) => {
+                            let wait = is_retryable_upload(&backoff, &error)
+                                .then(|| backoff.next_delay(None))
+                                .flatten();
+                            let Some(wait) = wait else {
+                                return Err(error);
+                            };
+                            tracing::debug!(%error, "retrying part upload");
+                            tokio::time::sleep(wait).await;
                             uploader = client.b2_get_upload_part_url(file_id.clone()).await?;
                         }
-                        Err(error) => return Err(error),
                     };
                 }
-
-                drop(permit);
-                Err(B2RequestError::RetriesExhausted)
             }
             .in_current_span(),
         );
@@ -442,8 +447,9 @@ impl B2Client {
                 body.into()
             };
 
-            for attempt in 1..=self.uploads.retries {
-                tracing::trace!(%attempt, "uploading");
+            let mut backoff = backoff();
+            loop {
+                tracing::trace!("uploading");
 
                 match uploader
                     .b2_upload_file(
@@ -455,39 +461,31 @@ impl B2Client {
                     )
                     .await
                 {
-                    Ok(()) => {
-                        return Ok(());
-                    }
-                    Err(B2RequestError::B2(error))
-                        if error.status_code() == StatusCode::SERVICE_UNAVAILABLE =>
-                    {
-                        tracing::debug!("Re-trying upload, service was not available");
-                        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                        uploader = self.b2_get_upload_url(bucket.clone()).await?;
-                    }
+                    Ok(()) => return Ok(()),
                     Err(error) => {
-                        return Err(error);
+                        let wait = is_retryable_upload(&backoff, &error)
+                            .then(|| backoff.next_delay(None))
+                            .flatten();
+                        let Some(wait) = wait else {
+                            return Err(error);
+                        };
+                        tracing::debug!(%error, "retrying upload");
+                        tokio::time::sleep(wait).await;
+                        uploader = self.b2_get_upload_url(bucket.clone()).await?;
                     }
                 }
             }
-            Err(B2RequestError::RetriesExhausted)
         }
     }
 
     #[tracing::instrument(level = "debug", skip_all, fields(%bucket, remote=%filename.file_name().unwrap()))]
-    pub(crate) async fn upload_reader(
+    pub(crate) async fn upload_bytes(
         &self,
         bucket: BucketID,
-        reader: &mut Reader<'_>,
+        buffer: Bytes,
         filename: &Utf8Path,
         content_type: Option<mime::Mime>,
     ) -> Result<(), B2RequestError> {
-        let buffer = {
-            let mut buffer = Vec::new();
-            reader.read_to_end(&mut buffer).await?;
-            bytes::Bytes::from(buffer)
-        };
-
         let digest = tokio::task::spawn_blocking({
             let buffer = buffer.clone();
             move || digest(&buffer as &[u8])

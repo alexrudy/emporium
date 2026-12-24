@@ -15,6 +15,7 @@ use hyperdriver::Body;
 use hyperdriver::service::SharedService;
 pub use secret::Secret;
 use tower::ServiceExt;
+use tower::retry::{Policy, Retry};
 use tower::util::BoxCloneService;
 
 mod adapt;
@@ -36,7 +37,7 @@ pub use self::paginate::{Paginated, PaginatedData, PaginationInfo, Paginator};
 pub use self::request::RequestBuilder;
 pub use self::request::RequestExt;
 use self::response::Response;
-pub use self::retry::{Attempts, Backoff};
+pub use self::retry::{Attempts, Backoff, DEFAULT_RETRY_STATUSES};
 use self::timeout::SharedDuration;
 use self::timeout::SharedTimeoutLayer;
 use self::uri::UriExtension as _;
@@ -232,6 +233,28 @@ where
             .inner
             .inner
             .clone()
+            .oneshot(req)
+            .await
+            .map_err(Error::Request)?;
+        Ok(Response::new(parts, response))
+    }
+
+    /// Execute a request, retrying according to `policy`, and return the response
+    /// from the final attempt.
+    ///
+    /// Requests whose body can't be cloned are only sent once. See [`Backoff`] for
+    /// a policy which handles transient failures.
+    pub async fn execute_with_retry<P>(
+        &self,
+        req: http::Request<Body>,
+        policy: P,
+    ) -> Result<Response, Error>
+    where
+        P: Policy<http::Request<Body>, http::Response<Body>, hyperdriver::client::Error> + Clone,
+    {
+        let parts = req.parts();
+
+        let response = Retry::new(policy, self.inner.inner.clone())
             .oneshot(req)
             .await
             .map_err(Error::Request)?;
