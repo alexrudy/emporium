@@ -113,9 +113,10 @@ impl B2Client {
             bypass_governance: None,
         };
 
-        let req = self.authorization().post("b2_delete_file_version", &body);
-
-        self.client.execute(req).await?.handle_errors().await?;
+        self.execute(self.authorization().post("b2_delete_file_version", &body))
+            .await?
+            .handle_errors()
+            .await?;
 
         Ok(())
     }

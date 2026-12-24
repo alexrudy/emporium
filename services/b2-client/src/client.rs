@@ -9,6 +9,7 @@ use dashmap::DashMap;
 use futures::StreamExt;
 use hyperdriver::Body;
 use tokio::io;
+use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
 
 use echocache::Cached;
@@ -22,7 +23,6 @@ use crate::errors::B2RequestError;
 use super::B2_DEFAULT_CONCURRENCY;
 use super::B2_STORAGE_NAME;
 use super::B2_STORAGE_SCHEME;
-use super::B2_UPLOAD_RETRIES;
 
 /// Helper to convert io::Error to StorageError
 fn io_error_to_storage(err: std::io::Error) -> StorageError {
@@ -40,14 +40,12 @@ type ArcLockMap<K, V> = Arc<DashMap<K, V>>;
 #[derive(Debug, Clone)]
 pub(crate) struct UploadSettings {
     pub(crate) concurrency: usize,
-    pub(crate) retries: usize,
 }
 
 impl Default for UploadSettings {
     fn default() -> Self {
         UploadSettings {
             concurrency: B2_DEFAULT_CONCURRENCY,
-            retries: B2_UPLOAD_RETRIES,
         }
     }
 }
@@ -111,6 +109,18 @@ impl B2Client {
             self.client.refresh_auth(auth);
         }
         Ok(())
+    }
+
+    /// Send an API request, retrying transient failures.
+    ///
+    /// Uploads don't use this, because each retry needs a new upload URL.
+    pub(crate) async fn execute(
+        &self,
+        request: http::Request<Body>,
+    ) -> Result<api_client::response::Response, api_client::Error> {
+        self.client
+            .execute_with_retry(request, crate::retry::backoff())
+            .await
     }
 
     /// Access the inner API Client
@@ -216,7 +226,16 @@ impl Driver for B2Client {
             .id()
             .clone();
 
-        auth!(self.upload_reader(bucket_id.clone(), local, remote, None)).await?;
+        // Read the data before uploading: `auth!` can run the upload a second time,
+        // and the reader can only be consumed once.
+        let mut data = Vec::new();
+        local
+            .read_to_end(&mut data)
+            .await
+            .map_err(io_error_to_storage)?;
+        let data = bytes::Bytes::from(data);
+
+        auth!(self.upload_bytes(bucket_id.clone(), data.clone(), remote, None)).await?;
         Ok(())
     }
 

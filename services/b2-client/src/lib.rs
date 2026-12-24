@@ -7,6 +7,7 @@ mod download;
 mod errors;
 mod file;
 mod multi;
+mod retry;
 mod upload;
 
 /// The name of the storage driver.
@@ -23,9 +24,6 @@ const B2_LARGE_FILE_SIZE: usize = 1024 * 1024 * 1024; // 1GB
 
 /// Number of file parts to simultaneously upload.
 const B2_DEFAULT_CONCURRENCY: usize = 4;
-
-/// Number of upload retries
-const B2_UPLOAD_RETRIES: usize = 5;
 
 /// Default timeout for regular requests
 const B2_DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);

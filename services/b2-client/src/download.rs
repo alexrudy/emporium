@@ -30,11 +30,11 @@ impl B2Client {
         let request = http::Request::builder()
             .method(http::Method::GET)
             .uri(url)
-            .header(http::header::AUTHORIZATION, key.clone())
+            .header(http::header::AUTHORIZATION, key)
             .body(Body::empty())
             .unwrap();
 
-        let resp = self.client.execute(request).await?.handle_errors().await?;
+        let resp = self.execute(request).await?.handle_errors().await?;
 
         Ok(resp.into_response().into_body().into_data_stream())
     }

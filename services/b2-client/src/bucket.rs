@@ -216,11 +216,8 @@ impl B2Client {
 
         tracing::trace!("body: {body:?}");
 
-        let request = self.authorization().post("b2_list_buckets", &body);
-
         let buckets: BucketListResponse = self
-            .client
-            .execute(request)
+            .execute(self.authorization().post("b2_list_buckets", &body))
             .await
             .map_err(B2RequestError::Client)?
             .deserialize()
@@ -249,8 +246,9 @@ impl B2Client {
         let mut infos = Vec::new();
 
         loop {
-            let request = self.authorization().post("b2_list_file_names", &body);
-            let resp = self.client.execute(request).await?;
+            let resp = self
+                .execute(self.authorization().post("b2_list_file_names", &body))
+                .await?;
 
             let file_list: FileListResponse = resp.deserialize().await?;
 
