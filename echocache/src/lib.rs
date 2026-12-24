@@ -153,6 +153,11 @@ where
         Handle::new(rx)
     }
 
+    /// Subscribe to the inflight request, if its task is still running.
+    fn subscribe(&self) -> Option<Handle<T>> {
+        self.inner.lock().get_reciever().map(Handle::new)
+    }
+
     /// Get the value of the request, or start the request if it is not already inflight.
     pub async fn get<F>(&self, f: F) -> Result<T, RecvError>
     where
@@ -250,15 +255,21 @@ where
     {
         let handle = {
             let mut inner = self.inner.lock();
-            match inner.deref() {
+            let inflight = match inner.deref() {
                 InnerCache::Cached { value, expires }
                     if expires.map(|e| e >= Instant::now()).unwrap_or(true) =>
                 {
                     return value.clone();
                 }
-                InnerCache::Inflight(request) => request.handle(f),
-                _ => {
-                    // We need to actually run the request.
+                InnerCache::Inflight(request) => request.subscribe(),
+                _ => None,
+            };
+
+            match inflight {
+                Some(handle) => handle,
+                None => {
+                    // We need to actually run the request, either because there is
+                    // no value, or because the inflight task died without storing one.
                     let req = Request::default();
                     let handle = req.handle(|| {
                         let inner = Arc::clone(&self.inner);
@@ -280,5 +291,27 @@ where
             }
         };
         handle.await.unwrap()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn caches_again_after_fetch_panics() {
+        let cache: Cached<u32> = Cached::new(None);
+
+        let panicking = cache.clone();
+        let result = tokio::spawn(async move {
+            panicking
+                .get(|| Box::pin(async { panic!("fetch failed") }))
+                .await
+        })
+        .await;
+        assert!(result.is_err());
+
+        assert_eq!(cache.get(|| Box::pin(async { 1 })).await, 1);
+        assert_eq!(cache.map_cached(|value| *value), Some(1));
     }
 }
