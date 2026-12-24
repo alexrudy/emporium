@@ -93,6 +93,7 @@ impl From<RawErrorInfo> for B2Error {
 /// This can include errors from the B2 API itself, as well as errors from the client
 /// or the network.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum B2RequestError {
     /// An error returned by the B2 API.
     #[error(transparent)]
@@ -109,6 +110,10 @@ pub enum B2RequestError {
     /// No credentials are available for the given bucket.
     #[error("no credentials for bucket {0}")]
     NoCredentials(String),
+
+    /// No bucket with the given name was found.
+    #[error("bucket {0} not found")]
+    BucketNotFound(String),
 
     /// An error occurred while reading the response body.
     #[error("body: {0}")]
@@ -177,6 +182,7 @@ impl B2RequestError {
                     },
                     B2RequestError::Io(_) => StorageErrorKind::Io,
                     B2RequestError::NoCredentials(_) => StorageErrorKind::PermissionDenied,
+                    B2RequestError::BucketNotFound(_) => StorageErrorKind::NotFound,
                     B2RequestError::Serde(_, _) => StorageErrorKind::SerializationError,
                     B2RequestError::RetriesExhausted => StorageErrorKind::RetriesExhausted,
                     B2RequestError::Body(_) | B2RequestError::Client(_) => StorageErrorKind::Other,
@@ -213,6 +219,7 @@ impl From<B2RequestError> for StorageError {
             }
             B2RequestError::Io(_) => StorageErrorKind::Io,
             B2RequestError::NoCredentials(_) => StorageErrorKind::PermissionDenied,
+            B2RequestError::BucketNotFound(_) => StorageErrorKind::NotFound,
             B2RequestError::Serde(_, _) => StorageErrorKind::SerializationError,
             B2RequestError::RetriesExhausted => StorageErrorKind::RetriesExhausted,
             B2RequestError::Body(_) | B2RequestError::Client(_) => StorageErrorKind::Other,

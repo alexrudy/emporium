@@ -181,9 +181,9 @@ impl B2Client {
             .get(move || {
                 Box::pin(async move {
                     client
-                        .b2_list_buckets(SelectBucket::ByName(name), None)
+                        .b2_list_buckets(SelectBucket::ByName(name.clone()), None)
                         .await
-                        .map(|mut v| v.pop().unwrap())
+                        .and_then(|mut v| v.pop().ok_or(B2RequestError::BucketNotFound(name)))
                         .map_err(Arc::new)
                 })
             })
@@ -272,7 +272,7 @@ mod tests {
 
     use hyperdriver::service::SharedService;
     use serde_json::json;
-    use storage_driver::Driver as _;
+    use storage_driver::{Driver as _, StorageErrorKind};
     use tower::ServiceExt as _;
 
     use crate::B2ApplicationKey;
@@ -361,5 +361,33 @@ mod tests {
         client.metadata("test", "missing".into()).await.unwrap_err();
 
         assert_eq!(lookups.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn missing_bucket_is_not_found() {
+        let mut mock = api_client::mock::MockService::new();
+        mock.add(
+            "/b2api/v2/b2_list_buckets",
+            http::StatusCode::OK,
+            http::HeaderMap::new(),
+            serde_json::to_vec(&json!({ "buckets": [] })).unwrap(),
+        );
+
+        let client = B2Client::from_client_and_authorization(
+            SharedService::new(mock),
+            B2Authorization::test(),
+            B2ApplicationKey::test(),
+        );
+
+        // Twice, so that the second call runs against a cached error.
+        for _ in 0..2 {
+            let error = client.get_bucket("missing").await.unwrap_err();
+            assert!(
+                matches!(error.as_ref(), B2RequestError::BucketNotFound(name) if name == "missing")
+            );
+
+            let error = client.list("missing", None).await.unwrap_err();
+            assert_eq!(error.kind(), StorageErrorKind::NotFound);
+        }
     }
 }
