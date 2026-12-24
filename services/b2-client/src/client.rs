@@ -162,9 +162,14 @@ impl B2Client {
     ) -> Result<(), StorageError> {
         let response = auth!(self.b2_download_file_by_name(bucket, remote)).await?;
 
-        let header = |name| response.headers().get(name)?.to_str().ok();
-        let file_id = header("x-bz-file-id").map(str::to_owned);
-        let length: Option<u64> = header("content-length").and_then(|value| value.parse().ok());
+        // Scoped so that no borrow of the response lives across an await. The body
+        // isn't `Sync` with all of hyperdriver's features, such as `axum`.
+        let (file_id, length) = {
+            let header = |name| response.headers().get(name)?.to_str().ok();
+            let file_id = header("x-bz-file-id").map(str::to_owned);
+            let length: Option<u64> = header("content-length").and_then(|value| value.parse().ok());
+            (file_id, length)
+        };
 
         let mut stream = response.into_response().into_body().into_data_stream();
         let mut written = 0;
