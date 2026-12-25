@@ -35,3 +35,4 @@ Rust clients for various services and APIs
 | [`echocache`](echocache)   | A simple cache for the results of async functions                                          |
 | [`formdata`](formdata)     | Serialize serde values into `multipart/form-data` request bodies                           |
 | [`secret`](secret)         | A wrapper for secret values that keeps them out of debug output and zeroizes them on drop  |
+| [`telemetry`](telemetry)   | Serde configuration for `tracing`: console, log file, journald and OpenTelemetry output    |

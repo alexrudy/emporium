@@ -14,6 +14,7 @@ members = [
     "services/tailscale",
     "storage",
     "storage-driver",
+    "telemetry",
 ]
 
 [workspace.package]
@@ -49,8 +50,12 @@ hyproxy = "~0.13"
 jaws = { version = "1.0.3", features = ["rand", "spki", "der"] }
 indoc = "2"
 minijinja = { version = "2", features = ["loader"] }
+logrolling = { git = "https://github.com/alexrudy/logrolling.git" }
 mime = "0.3"
 mime_guess = "2.0.5"
+opentelemetry = { version = "0.33", default-features = false, features = ["trace"] }
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["http-proto", "reqwest-blocking-client", "trace", "internal-logs"] }
+opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace", "internal-logs"] }
 parking_lot = "0.13"
 percent-encoding = "2"
 pin-project = "1"
@@ -74,7 +79,10 @@ tokio-util = "0.7"
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.7", features = ["set-header"] }
 tracing = "0.1"
+tracing-appender = "0.2"
 tracing-error = "0.2"
+tracing-journald = "0.3"
+tracing-opentelemetry = { version = "0.34", default-features = false }
 uuid = { version = "1", features = ["v4"] }
 url = "2"
 yacme = { version = "5.0.1" }
@@ -95,6 +103,7 @@ registry = { path = "services/registry" }
 tailscale = { path = "services/tailscale" }
 storage = { path = "storage" }
 storage-driver = { path = "storage-driver" }
+telemetry = { path = "telemetry" }
 
 [workspace.dependencies.hyperdriver]
 version = "~0.12.3"
