@@ -2,12 +2,36 @@
 
 Rust clients for various services and APIs
 
-## OAuth2 / OIDC
+## Service clients
 
-| Crate                    | What it is                                                                 |
-|--------------------------|----------------------------------------------------------------------------|
-| [`oath`](oath)           | OAuth2 client library; the `server` feature adds a multi-provider `axum` login flow |
-| [`otool`](otool)         | Shared config, state, and extractors for small apps built on `oath::server` |
-| [`ogateway`](ogateway)   | Authentication gateway for proxy auth sub-requests (Caddy `forward_auth`, nginx `auth_request`) |
-| [`otunnel`](otunnel)     | Reverse proxy that requires sign-in before forwarding to an upstream       |
-| [`ott`](ott)             | OAuth Test Tool: a reference app for `oath::server`                        |
+| Crate                               | What it is                                                                      |
+|-------------------------------------|---------------------------------------------------------------------------------|
+| [`b2-client`](services/b2-client)   | A Backblaze B2 API client and storage driver                                    |
+| [`linode`](services/linode)         | A client for the Linode API                                                     |
+| [`mailgun`](services/mailgun)       | A client for sending email with the Mailgun API                                 |
+| [`octocat`](services/octocat)       | A GitHub App client: installation tokens, API access, and git credential helpers |
+| [`onepassword`](services/onepassword) | Access 1Password secrets via the 1Password Connect API                        |
+| [`tailscale`](services/tailscale)   | A minimal Tailscale API client and host tailnet address lookup                  |
+
+## Servers
+
+| Crate                           | What it is                                                                 |
+|---------------------------------|----------------------------------------------------------------------------|
+| [`registry`](services/registry) | An OCI Distribution Specification container registry with pluggable storage |
+
+## Storage
+
+| Crate                              | What it is                                                                       |
+|------------------------------------|----------------------------------------------------------------------------------|
+| [`storage`](storage)               | Unified storage backends (local, memory, B2, 1Password) built on `storage-driver` |
+| [`storage-driver`](storage-driver) | Traits that storage drivers implement to plug into the `storage` crate           |
+| [`bookshelf`](bookshelf)           | Manage date-indexed collections of objects in cloud storage, with expiration     |
+
+## Building blocks
+
+| Crate                      | What it is                                                                                 |
+|----------------------------|--------------------------------------------------------------------------------------------|
+| [`api-client`](api-client) | Building blocks for typed HTTP API clients: authentication, retries, timeouts, and pagination |
+| [`echocache`](echocache)   | A simple cache for the results of async functions                                          |
+| [`formdata`](formdata)     | Serialize serde values into `multipart/form-data` request bodies                           |
+| [`secret`](secret)         | A wrapper for secret values that keeps them out of debug output and zeroizes them on drop  |

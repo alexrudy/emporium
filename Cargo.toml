@@ -85,13 +85,6 @@ api-client = { path = "api-client" }
 bookshelf = { path = "bookshelf" }
 echocache = { path = "echocache" }
 formdata = { path = "formdata" }
-oath = { path = "oath" }
-ogateway = { path = "ogateway" }
-olite = { path = "olite" }
-otool = { path = "otool" }
-ovalkey = { path = "ovalkey" }
-ott = { path = "ott" }
-otunnel = { path = "otunnel" }
 secret = { path = "secret" }
 b2-client = { path = "services/b2-client" }
 linode = { path = "services/linode" }
