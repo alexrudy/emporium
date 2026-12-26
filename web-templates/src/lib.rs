@@ -27,7 +27,14 @@
 //! # The shared layout
 //!
 //! `{% extends "shared/base.html" %}` gives a page Bootstrap, htmx and a theme
-//! which follows the system's light or dark setting. Its blocks are:
+//! which follows the system's light or dark setting. Bootstrap and htmx are part
+//! of this crate, so the app has to serve them with [`assets`]:
+//!
+//! ```
+//! let app: axum::Router = axum::Router::new().merge(web_templates::assets());
+//! ```
+//!
+//! The layout's blocks are:
 //!
 //! | Block             | Holds                                       | Default   |
 //! |-------------------|---------------------------------------------|-----------|
@@ -50,6 +57,9 @@
 //! allow it. An element with `data-follow-theme` follows the theme too, inside
 //! a part of the page which has its own.
 
+mod assets;
+
+pub use assets::assets;
 use axum::response::Html;
 use minijinja::{Environment, Value, context};
 use rust_embed::Embed;
