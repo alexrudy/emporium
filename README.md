@@ -37,3 +37,4 @@ Rust clients for various services and APIs
 | [`secret`](secret)         | A wrapper for secret values that keeps them out of debug output and zeroizes them on drop  |
 | [`telemetry`](telemetry)   | Serde configuration for `tracing`: console, log file, journald and OpenTelemetry output    |
 | [`tower-embed`](tower-embed) | Serve files embedded with `rust-embed` as a `tower` service                              |
+| [`web-server`](web-server) | Serve an `axum` router with `hyperdriver`: standard middleware and graceful shutdown       |

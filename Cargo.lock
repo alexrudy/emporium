@@ -344,11 +344,12 @@ dependencies = [
 
 [[package]]
 name = "chateau"
-version = "0.5.0"
+version = "0.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72e8e04cfaecbdf7df3b4673c7e49b9781257451c7231a8c40272f46ac8260d9"
+checksum = "4d5cb0c8fb5344d84834a6a17d3f5d509cb85a52c714c5f070117a84c0275b1f"
 dependencies = [
  "futures",
+ "libc",
  "parking_lot 0.12.5",
  "pin-project",
  "rustls",
@@ -975,9 +976,9 @@ dependencies = [
 
 [[package]]
 name = "hyperdriver"
-version = "0.12.9"
+version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0e071d501ed8b2110a11ab655c9a171d6f15153769090f2131108fa0805086a6"
+checksum = "a2e8ab0618e78234407902df168df4d42a80bc0fd97f10a8bc2e3c94b4539566"
 dependencies = [
  "bytes",
  "camino",
@@ -2743,6 +2744,7 @@ dependencies = [
  "futures-util",
  "http",
  "http-body",
+ "http-body-util",
  "percent-encoding",
  "pin-project-lite",
  "tower",
@@ -3063,6 +3065,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "web-server"
+version = "0.11.0"
+dependencies = [
+ "axum",
+ "chateau",
+ "http",
+ "hyperdriver",
+ "telemetry",
+ "tokio",
+ "tokio-util",
+ "tower-http 0.7.1",
+ "tracing",
 ]
 
 [[package]]

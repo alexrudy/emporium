@@ -16,6 +16,7 @@ members = [
     "storage-driver",
     "telemetry",
     "tower-embed",
+    "web-server",
 ]
 
 [workspace.package]
@@ -33,6 +34,7 @@ base64 = "0.23"
 cookie = "0.18"
 bytes = "1"
 camino = { version = "1", features = [] }
+chateau = "0.5.5"
 config = { version = "0.15.19", features = ["toml", "json"] }
 clap = { version = "4.6.1", features = ["derive"] }
 dashmap = "6"
@@ -104,9 +106,10 @@ storage = { path = "storage" }
 storage-driver = { path = "storage-driver" }
 telemetry = { path = "telemetry" }
 tower-embed = { path = "tower-embed" }
+web-server = { path = "web-server" }
 
 [workspace.dependencies.hyperdriver]
-version = "~0.12.3"
+version = "~0.14"
 features = ["stream", "tls", "server", "client", "incoming", "sni"]
 
 [workspace.dependencies.tokio]
