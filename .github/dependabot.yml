@@ -9,3 +9,7 @@ updates:
     directory: "/" # Location of package manifests
     schedule:
       interval: "weekly"
+  - package-ecosystem: "rust-toolchain" # The pinned channel in rust-toolchain.toml
+    directory: "/"
+    schedule:
+      interval: "weekly"
