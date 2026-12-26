@@ -10,97 +10,42 @@ env:
   RUSTDOCFLAGS: "-Dwarnings"
   CARGO_TERM_COLOR: always
 
+# `rustup toolchain install` reads the version and components from
+# rust-toolchain.toml. What each job checks is defined in the justfile.
 jobs:
-
-  versions:
-    name: Determine toolchain versions
+  recipes:
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
-    outputs:
-      stable: ${{ steps.stable.outputs.version }}
-    steps:
-      - name: Checkout sources
-        uses: actions/checkout@v7
-      - name: Read pinned stable version
-        id: stable
-        run: |
-          set -euo pipefail
-          version=$(awk -F'"' '/^channel/{print $2}' rust-toolchain.toml)
-          echo "Pinned stable: $version"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-  build:
-    name: Build
-    runs-on: ubuntu-latest
-    needs: versions
-    steps:
-      - name: Checkout sources
-        uses: actions/checkout@v7
-      - name: Install rust toolchain
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: "${{ needs.versions.outputs.stable }}"
-      - name: Run cargo build
-        run: cargo build --release --target x86_64-unknown-linux-gnu
-
-  check:
-    name: Check
-    runs-on: ubuntu-latest
-    needs: versions
     strategy:
+      fail-fast: false
       matrix:
-        steps:
-          - name: cargo check
-            run: just check
-          - name: cargo doc
-            run: just doc
+        include:
+          - name: Build
+            recipe: build
+          - name: Check
+            recipe: check
+          - name: Check features
+            recipe: check-all
+            tools: cargo-hack
+          - name: Docs
+            recipe: docs
+          - name: Tests
+            recipe: test
+          - name: Lints
+            recipe: lint
+          - name: Deny
+            recipe: deny
+            tools: cargo-deny
     steps:
       - name: Checkout sources
         uses: actions/checkout@v7
       - name: Install rust toolchain
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: "${{ needs.versions.outputs.stable }}"
+        run: rustup toolchain install
       - uses: extractions/setup-just@v4
-      - name: ${{ matrix.steps.name }}
-        run: ${{ matrix.steps.run }}
-
-  test:
-    name: Tests
-    needs: versions
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Install rust toolchain
-        uses: dtolnay/rust-toolchain@master
+      - name: Install cargo tools
+        if: matrix.tools
+        uses: taiki-e/install-action@v2
         with:
-          toolchain: "${{ needs.versions.outputs.stable }}"
-
-      - uses: extractions/setup-just@v4
-
-      - name: Build cargo tests
-        run: just test-build
-
-      - name: Run cargo test
-        run: just test-run
-
-  lints:
-    name: Lints
-    runs-on: ubuntu-latest
-    needs: versions
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Install rust toolchain
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: "${{ needs.versions.outputs.stable }}"
-          components: rustfmt, clippy
-
-      - name: Run cargo fmt
-        run: cargo fmt --all -- --check
-
-      - name: Run cargo clippy
-        run: cargo clippy -- -D warnings
+          tool: ${{ matrix.tools }}
+      - name: just ${{ matrix.recipe }}
+        run: just ${{ matrix.recipe }}
