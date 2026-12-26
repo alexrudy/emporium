@@ -27,6 +27,9 @@
 //! filter = "info"
 //! ```
 //!
+//! The `axum` feature adds `HttpTraceLayer`, which traces the requests of an
+//! HTTP service.
+//!
 //! Traces are sent with OTLP over HTTP. TLS is not supported, so point this at a
 //! collector reachable over plain `http`.
 
@@ -41,6 +44,11 @@ use tracing_appender::rolling::{RollingFileAppender, Rotation as AppenderRotatio
 use tracing_subscriber::{
     EnvFilter, Layer, filter::filter_fn, layer::SubscriberExt, util::SubscriberInitExt,
 };
+
+#[cfg(feature = "axum")]
+mod layer;
+#[cfg(feature = "axum")]
+pub use layer::{HttpTrace, HttpTraceLayer, TraceBody, TraceFuture, TraceRequest, record_user_id};
 
 /// Errors setting up tracing.
 #[derive(Debug, thiserror::Error)]

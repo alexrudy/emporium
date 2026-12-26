@@ -65,10 +65,10 @@ test *args:
     just test-run {{ args }}
 
 test-run *args:
-    cargo +{{ rust }} test --workspace --features {{ tls }} {{ args }}
+    cargo +{{ rust }} test --workspace --features {{ tls }},telemetry/axum {{ args }}
 
 test-build *args:
-    cargo +{{ rust }} test --workspace --features {{ tls }} --no-run {{ args }}
+    cargo +{{ rust }} test --workspace --features {{ tls }},telemetry/axum --no-run {{ args }}
 
 # Test a single TLS-dependent crate, e.g. `just test-crate octocat`.
 test-crate crate *args:
