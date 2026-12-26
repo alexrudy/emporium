@@ -38,3 +38,4 @@ Rust clients for various services and APIs
 | [`telemetry`](telemetry)   | Serde configuration for `tracing`: console, log file, journald and OpenTelemetry output    |
 | [`tower-embed`](tower-embed) | Serve files embedded with `rust-embed` as a `tower` service                              |
 | [`web-server`](web-server) | Serve an `axum` router with `hyperdriver`: standard middleware and graceful shutdown       |
+| [`web-templates`](web-templates) | `minijinja` pages from embedded templates, with a shared Bootstrap layout             |

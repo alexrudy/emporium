@@ -1,0 +1,16 @@
+{% extends "shared/base.html" %}
+{% block title %}Example{% endblock %}
+{% block brand %}Example{% endblock %}
+{% block nav %}
+<li class="nav-item"><a class="nav-link active" href="/">Hosts</a></li>
+<li class="nav-item"><a class="nav-link" href="/">Services</a></li>
+{% endblock %}
+{% block nav_end %}<span class="text-body-secondary small">{{ name }}</span>
+<button class="btn btn-sm btn-outline-secondary">Sign out</button>{% endblock %}
+{% block content %}
+<div class="card"><div class="card-body">
+    <h1 class="h4 card-title">Hello, {{ name }}</h1>
+    <p class="card-text">This page uses the shared layout.</p>
+    <button class="btn btn-primary">A button</button>
+</div></div>
+{% endblock %}

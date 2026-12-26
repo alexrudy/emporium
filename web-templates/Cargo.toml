@@ -1,0 +1,17 @@
+[package]
+name = "web-templates"
+description = "minijinja pages from embedded templates, with a shared Bootstrap layout"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+axum.workspace = true
+minijinja.workspace = true
+rust-embed.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

@@ -17,6 +17,7 @@ members = [
     "telemetry",
     "tower-embed",
     "web-server",
+    "web-templates",
 ]
 
 [workspace.package]
@@ -50,7 +51,7 @@ hyproxy = "~0.13"
 jaws = { version = "3.0.0", default-features = false, features = ["claims", "rsa", "rand", "spki", "der"] }
 jiff = { version = "1", default-features = false, features = ["std"] }
 indoc = "2"
-minijinja = { version = "2", features = ["loader"] }
+minijinja = { version = "2.18.0", features = ["loader"] }
 logrolling = { git = "https://github.com/alexrudy/logrolling.git" }
 mime = "0.3"
 mime_guess = "2.0.5"
@@ -107,6 +108,7 @@ storage-driver = { path = "storage-driver" }
 telemetry = { path = "telemetry" }
 tower-embed = { path = "tower-embed" }
 web-server = { path = "web-server" }
+web-templates = { path = "web-templates" }
 
 [workspace.dependencies.hyperdriver]
 version = "~0.14"

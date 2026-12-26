@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}{% endblock %}</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css"
+          integrity="sha384-QWTKZyjpPEjISv5WaRU9OFeRpok6YctnYmDr5pNlyT2bRjXh0JMhjY6hW+ALEwIH" crossorigin="anonymous">
+    <script>
+        // Bootstrap has a dark theme but does not follow the system's setting by itself.
+        // This is in the head, so a page is never drawn in the wrong one first.
+        (() => {
+            const dark = matchMedia('(prefers-color-scheme: dark)');
+            const apply = () => {
+                const theme = dark.matches ? 'dark' : 'light';
+                document.documentElement.dataset.bsTheme = theme;
+                // Parts inside something with its own theme, such as a menu in a coloured bar.
+                for (const part of document.querySelectorAll('[data-follow-theme]')) {
+                    part.dataset.bsTheme = theme;
+                }
+            };
+            apply();
+            document.addEventListener('DOMContentLoaded', apply);
+            dark.addEventListener('change', apply);
+        })();
+    </script>
+    {% block head %}{% endblock %}
+</head>
+<body class="bg-body-tertiary" {% block body_attributes %}{% endblock %}>
+    {% block navbar %}
+    <nav class="navbar navbar-expand-lg {% block navbar_class %}bg-body border-bottom{% endblock %}">
+        <div class="container">
+            <a href="/" class="navbar-brand fw-semibold">{% block brand %}{% endblock %}</a>
+            <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar"
+                    aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
+                <span class="navbar-toggler-icon"></span>
+            </button>
+            <div class="collapse navbar-collapse" id="navbar">
+                <ul class="navbar-nav me-auto">{% block nav %}{% endblock %}</ul>
+                <div class="d-flex align-items-center gap-2">{% block nav_end %}{% endblock %}</div>
+            </div>
+        </div>
+    </nav>
+    {% endblock %}
+    <main class="container py-4">
+        {% block content %}{% endblock %}
+    </main>
+    {% block footer %}{% endblock %}
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"
+            integrity="sha384-YvpcrYf0tY3lHB60NNkmXc5s9fDVZLESaAA55NDzOxhy9GkcIdslK1eN7N6jIeHz" crossorigin="anonymous"></script>
+    {% block htmx %}
+    <script src="https://unpkg.com/htmx.org@2.0.4/dist/htmx.min.js"
+            integrity="sha384-HGfztofotfshcF7+8n44JQL2oJmowVChPTg48S+jvZoztPfvwD79OC/LTtG6dMp+" crossorigin="anonymous"></script>
+    {% endblock %}
+    {% block scripts %}{% endblock %}
+</body>
+</html>
