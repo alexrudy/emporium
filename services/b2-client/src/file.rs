@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use api_client::Secret;
 use camino::{Utf8Path, Utf8PathBuf};
-use chrono::{TimeZone, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use storage_driver::Metadata;
 
@@ -77,15 +77,13 @@ impl From<FileInfo> for Metadata {
                 .content_length
                 .try_into()
                 .expect("File size larger than u64"),
-            created: Utc
-                .timestamp_millis_opt(
-                    value
-                        .upload_timestamp
-                        .try_into()
-                        .expect("timestamp overflow"),
-                )
-                .single()
-                .expect("Invalid timestamp"),
+            created: Timestamp::from_millisecond(
+                value
+                    .upload_timestamp
+                    .try_into()
+                    .expect("timestamp overflow"),
+            )
+            .expect("Invalid timestamp"),
         }
     }
 }

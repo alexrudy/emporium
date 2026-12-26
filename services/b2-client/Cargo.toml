@@ -2,7 +2,6 @@
 name = "b2-client"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
 license.workspace = true
 description = "A Backblaze B2 API client and storage driver"
 
@@ -12,7 +11,7 @@ arc-swap.workspace = true
 async-trait.workspace = true
 bytes.workspace = true
 camino = { workspace = true, features = ["serde1"] }
-chrono.workspace = true
+jiff.workspace = true
 dashmap.workspace = true
 echocache.workspace = true
 futures.workspace = true

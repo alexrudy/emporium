@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use camino::{Utf8Path, Utf8PathBuf};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use tokio::{io::AsyncWriteExt, sync::RwLock};
 
 use storage_driver::{Driver, Metadata, Reader, StorageError, StorageErrorKind, Writer};
@@ -18,7 +18,7 @@ fn io_error_to_storage(engine: &'static str, err: std::io::Error) -> StorageErro
 
 #[derive(Debug)]
 struct MemoryFileItem {
-    created: DateTime<Utc>,
+    created: Timestamp,
     data: Vec<u8>,
 }
 
@@ -31,7 +31,7 @@ impl AsRef<[u8]> for MemoryFileItem {
 impl From<Vec<u8>> for MemoryFileItem {
     fn from(data: Vec<u8>) -> Self {
         Self {
-            created: Utc::now(),
+            created: Timestamp::now(),
             data,
         }
     }

@@ -19,7 +19,6 @@ members = [
 
 [workspace.package]
 version = "0.11.0"
-rust-version = "1.90"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -33,8 +32,6 @@ base64 = "0.23"
 cookie = "0.18"
 bytes = "1"
 camino = { version = "1", features = [] }
-chrono = { version = "0.4", features = [] }
-chrono-tz = "0.10.4"
 config = { version = "0.15.19", features = ["toml", "json"] }
 clap = { version = "4.6.1", features = ["derive"] }
 dashmap = "6"
@@ -47,7 +44,8 @@ http-body = "1"
 http-body-util = "*"
 hyper = "1"
 hyproxy = "~0.13"
-jaws = { version = "1.0.3", features = ["rand", "spki", "der"] }
+jaws = { version = "3.0.0", default-features = false, features = ["claims", "rsa", "rand", "spki", "der"] }
+jiff = { version = "1", default-features = false, features = ["std"] }
 indoc = "2"
 minijinja = { version = "2", features = ["loader"] }
 logrolling = { git = "https://github.com/alexrudy/logrolling.git" }

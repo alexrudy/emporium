@@ -62,7 +62,8 @@ impl Driver for LocalDriver {
             created: metadata
                 .created()
                 .map_err(|err| io_error_to_storage(self.name(), err))?
-                .into(),
+                .try_into()
+                .map_err(|err| StorageError::new(self.name(), StorageErrorKind::Io, err))?,
         })
     }
 

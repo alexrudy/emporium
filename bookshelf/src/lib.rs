@@ -17,7 +17,7 @@ use tokio::io;
 use tracing::instrument;
 
 /// Date type used to represent epochs.
-pub type Date = chrono::NaiveDate;
+pub type Date = jiff::civil::Date;
 
 /// A collection of paths indexed by date.
 type Paths = BTreeMap<Epoch, Vec<Utf8PathBuf>>;
@@ -512,13 +512,13 @@ impl Entry {
 mod test {
     use super::*;
 
-    use chrono::NaiveDate;
+    use jiff::civil::date;
     use std::collections::BTreeSet;
     use storage::MemoryStorage;
 
     macro_rules! epoch {
         ($year:tt / $month:tt / $day:tt) => {
-            Epoch::from(NaiveDate::from_ymd_opt($year, $month, $day).unwrap())
+            Epoch::from(date($year, $month, $day))
         };
     }
 

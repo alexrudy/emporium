@@ -2,10 +2,10 @@ use std::str::FromStr;
 use std::{collections::BTreeMap, fmt};
 
 use camino::{Utf8Path, Utf8PathBuf};
-use chrono::Datelike;
+use jiff::{Timestamp, civil, tz::TimeZone};
 use thiserror::Error;
 
-type Date = chrono::NaiveDate;
+type Date = civil::Date;
 const DATE_FORMAT: &str = "%Y%m%d";
 
 /// An error indicating that a string could not be parsed as an epoch
@@ -31,7 +31,7 @@ pub struct Epoch(Date);
 impl Epoch {
     /// Create a new epoch from the current date
     pub fn today() -> Self {
-        Epoch(chrono::Utc::now().date_naive())
+        Epoch(TimeZone::UTC.to_datetime(Timestamp::now()).date())
     }
 
     /// Convert the epoch to a path
@@ -41,19 +41,25 @@ impl Epoch {
 
     /// Get the month of the epoch
     pub fn month(&self) -> u32 {
-        self.0.month()
+        u32::from(self.0.month().unsigned_abs())
     }
 
     /// Get the year of the epoch
     pub fn year(&self) -> i32 {
-        self.0.year()
+        i32::from(self.0.year())
     }
 }
 
 impl FromStr for Epoch {
     type Err = InvalidEpoch;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        chrono::NaiveDate::parse_from_str(s, DATE_FORMAT)
+        // `strptime` accepts a signed year, so that a name like `-20200101`
+        // would be read as a date long past and expired.
+        if s.contains(['+', '-']) {
+            return Err(InvalidEpoch::new(s.into()));
+        }
+
+        Date::strptime(DATE_FORMAT, s)
             .map_err(|_| InvalidEpoch::new(s.into()))
             .map(Epoch)
     }
@@ -66,13 +72,13 @@ impl TryFrom<&Utf8Path> for Epoch {
     }
 }
 
-impl From<chrono::NaiveDate> for Epoch {
-    fn from(value: chrono::NaiveDate) -> Self {
+impl From<civil::Date> for Epoch {
+    fn from(value: civil::Date) -> Self {
         Epoch(value)
     }
 }
 
-impl From<Epoch> for chrono::NaiveDate {
+impl From<Epoch> for civil::Date {
     fn from(epoch: Epoch) -> Self {
         epoch.0
     }
@@ -80,13 +86,13 @@ impl From<Epoch> for chrono::NaiveDate {
 
 impl From<Epoch> for Utf8PathBuf {
     fn from(epoch: Epoch) -> Self {
-        Utf8PathBuf::from(epoch.0.format(DATE_FORMAT).to_string())
+        Utf8PathBuf::from(epoch.0.strftime(DATE_FORMAT).to_string())
     }
 }
 
 impl fmt::Display for Epoch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.format("%b %d, %Y").fmt(f)
+        self.0.strftime("%b %d, %Y").fmt(f)
     }
 }
 
@@ -165,6 +171,23 @@ mod test {
         assert_eq!(epoch.year(), 2020);
         assert_eq!(epoch.month(), 1);
         assert_eq!(epoch.to_path().as_str(), "20200101");
+        assert_eq!(epoch.to_string(), "Jan 01, 2020");
+    }
+
+    #[test]
+    fn invalid_epoch() {
+        for value in [
+            "",
+            "2020",
+            "20200230",
+            "20201301",
+            "20200101x",
+            "2020-01-01",
+            "+20200101",
+            "-20200101",
+        ] {
+            assert!(Epoch::from_str(value).is_err(), "{value:?}");
+        }
     }
 
     #[test]

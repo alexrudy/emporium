@@ -15,6 +15,7 @@ use hyperdriver::service::ServiceExt as _;
 use jaws::claims::{Claims, RegisteredClaims};
 use jaws::crypto::{rsa, signature};
 use jaws::token::{Token, TokenFormattingError, TokenSigningError};
+use jiff::{SignedDuration, Timestamp};
 
 use http::header;
 use hyperdriver::{Body, Client};
@@ -48,6 +49,10 @@ pub enum Error {
     #[error("Signature: {0}")]
     Signature(#[from] signature::Error),
 
+    /// Any other error from building a JWT token.
+    #[error("Token: {0}")]
+    Token(#[source] Box<dyn std::error::Error + Send + Sync>),
+
     /// An error that occurs when serializing or deserializing a model.
     #[error("Model: {0}")]
     Serde(#[from] serde_json::Error),
@@ -74,6 +79,7 @@ impl From<TokenSigningError> for Error {
         match err {
             TokenSigningError::Signing(err) => err.into(),
             TokenSigningError::Serialization(err) => err.into(),
+            err => Error::Token(err.into()),
         }
     }
 }
@@ -83,6 +89,7 @@ impl From<TokenFormattingError> for Error {
         match value {
             TokenFormattingError::Serialization(error) => error.into(),
             TokenFormattingError::IO(_) => panic!("a formatting error occured"),
+            err => Error::Token(err.into()),
         }
     }
 }
@@ -304,16 +311,16 @@ impl GithubClient {
 #[derive(Debug)]
 struct TokenCache {
     secret: Secret,
-    expires: chrono::DateTime<chrono::Utc>,
+    expires: Timestamp,
 }
 
 impl TokenCache {
-    fn new(secret: Secret, expires: chrono::DateTime<chrono::Utc>) -> Self {
+    fn new(secret: Secret, expires: Timestamp) -> Self {
         Self { secret, expires }
     }
 
     fn is_expired(&self) -> bool {
-        self.expires < chrono::Utc::now()
+        self.expires < Timestamp::now()
     }
 }
 
@@ -323,14 +330,14 @@ impl TokenCache {
 #[derive(Debug, Clone)]
 pub struct GithubApp {
     app_id: String,
-    secret: Arc<rsa::RsaPrivateKey>,
+    secret: Arc<rsa::PrivateKey>,
     token: Arc<RwLock<Option<TokenCache>>>,
     client: hyperdriver::client::SharedClientService<Body, Body>,
 }
 
 impl GithubApp {
     /// Create a new Github App client
-    pub fn new(app_id: String, secret: Arc<rsa::RsaPrivateKey>) -> Self {
+    pub fn new(app_id: String, secret: Arc<rsa::PrivateKey>) -> Self {
         let mut tcp = TcpTransportConfig::default();
         tcp.connect_timeout = Some(CONNECT_TIMEOUT);
 
@@ -454,11 +461,8 @@ impl GithubApp {
     }
 
     /// Get an authentication token for the Github App specific to an installation
-    fn authentication_token(
-        &self,
-        now: Option<chrono::DateTime<chrono::Utc>>,
-    ) -> Result<Secret, Error> {
-        let now = now.unwrap_or_else(chrono::Utc::now);
+    fn authentication_token(&self, now: Option<Timestamp>) -> Result<Secret, Error> {
+        let now = now.unwrap_or_else(Timestamp::now);
 
         {
             let guard = self.token.read().unwrap();
@@ -472,8 +476,8 @@ impl GithubApp {
         // Grab the lock now so that only one cache update occurs
         let mut guard = self.token.write().unwrap();
 
-        let issued_at = now - chrono::Duration::seconds(CLOCK_DRIFT_OFFSET_SECONDS);
-        let expire_at = now + chrono::Duration::seconds(TOKEN_DURATION_SECONDS);
+        let issued_at = now - SignedDuration::from_secs(CLOCK_DRIFT_OFFSET_SECONDS);
+        let expire_at = now + SignedDuration::from_secs(TOKEN_DURATION_SECONDS);
 
         let claims: Claims<(), &str> = Claims {
             registered: RegisteredClaims {
@@ -496,7 +500,7 @@ impl GithubApp {
         tracing::trace!(app = self.app_id, jwt=%encoded_token.revealed(), "Github App JWT");
         let cache = TokenCache::new(
             encoded_token.clone(),
-            expire_at - chrono::Duration::seconds(CLOCK_DRIFT_OFFSET_SECONDS),
+            expire_at - SignedDuration::from_secs(CLOCK_DRIFT_OFFSET_SECONDS),
         );
         *guard = Some(cache);
 
@@ -522,7 +526,7 @@ mod tests {
 
             GithubApp {
                 app_id: "1235".into(),
-                secret: Arc::new(rsa::RsaPrivateKey::from_pkcs8_der(key).unwrap()),
+                secret: Arc::new(rsa::PrivateKey::from_pkcs8_der(key).unwrap()),
                 token: Default::default(),
                 client: Client::builder()
                     .with_auto_http()
@@ -534,8 +538,7 @@ mod tests {
 
     #[test]
     fn create_authentication_token() {
-        use chrono::TimeZone;
-        let now = chrono::Utc.with_ymd_and_hms(2014, 7, 8, 9, 10, 11).unwrap();
+        let now: Timestamp = "2014-07-08T09:10:11Z".parse().unwrap();
         let app = GithubApp::test();
 
         let token = GithubApp::authentication_token(&app, Some(now)).unwrap();

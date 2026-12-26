@@ -2,7 +2,6 @@
 name = "tailscale"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
 license.workspace = true
 description = "A minimal Tailscale API client and host tailnet address lookup"
 publish.workspace = true

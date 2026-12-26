@@ -2,14 +2,13 @@
 name = "storage-driver"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
 license.workspace = true
 description = "Traits that storage drivers implement to plug into the storage crate"
 
 [dependencies]
 async-trait.workspace = true
 camino.workspace = true
-chrono.workspace = true
+jiff.workspace = true
 http.workspace = true
 tokio.workspace = true
 tracing.workspace = true

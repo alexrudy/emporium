@@ -6,7 +6,7 @@ use std::fmt::Debug;
 use std::hash::Hash;
 use std::{cmp, fmt};
 
-use chrono::{Datelike, Duration, Months, NaiveDate};
+use jiff::{Span, civil::Date};
 use serde::Deserialize;
 
 use crate::Epoch;
@@ -50,25 +50,31 @@ where
 }
 
 fn weeks_since_year_start(date: Epoch) -> i64 {
-    let year_start = NaiveDate::from_ymd_opt(date.year(), 1, 1).unwrap();
-    (std::convert::Into::<chrono::NaiveDate>::into(date) - year_start).num_weeks()
+    i64::from((Date::from(date).day_of_year() - 1) / 7)
+}
+
+/// The date `span` before `origin`, or the earliest date there is if the span
+/// reaches back past it, so that a very long retention keeps everything.
+fn before(origin: Date, span: Result<Span, jiff::Error>) -> Date {
+    span.and_then(|span| origin.checked_sub(span))
+        .unwrap_or(Date::MIN)
 }
 
 impl ExpirationBucket<()> {
-    fn daily(origin: NaiveDate, days: u32) -> ExpirationBucket<Epoch> {
+    fn daily(origin: Date, days: u32) -> ExpirationBucket<Epoch> {
         let extract = { |epoch: Epoch| epoch };
 
         ExpirationBucket {
             extract: Box::new(extract),
-            horizon: (origin - Duration::days(days as i64)).into(),
+            horizon: before(origin, Span::new().try_days(days)).into(),
             backups: Default::default(),
         }
     }
 
-    fn weekly(origin: NaiveDate, weeks: u32) -> ExpirationBucket<(i32, i64)> {
+    fn weekly(origin: Date, weeks: u32) -> ExpirationBucket<(i32, i64)> {
         let extract = { |epoch: Epoch| (epoch.year(), weeks_since_year_start(epoch)) };
 
-        let horizon = (extract)((origin - Duration::weeks(weeks as i64)).into());
+        let horizon = (extract)(before(origin, Span::new().try_weeks(weeks)).into());
 
         ExpirationBucket {
             extract: Box::new(extract),
@@ -77,7 +83,7 @@ impl ExpirationBucket<()> {
         }
     }
 
-    fn monthly(origin: NaiveDate, months: u32) -> ExpirationBucket<(i32, u32)> {
+    fn monthly(origin: Date, months: u32) -> ExpirationBucket<(i32, u32)> {
         let extract = {
             |epoch: Epoch| {
                 let month = epoch.month();
@@ -86,7 +92,7 @@ impl ExpirationBucket<()> {
             }
         };
 
-        let horizon = origin.checked_sub_months(Months::new(months)).unwrap();
+        let horizon = Epoch::from(before(origin, Span::new().try_months(months)));
 
         ExpirationBucket {
             extract: Box::new(extract),
@@ -95,13 +101,10 @@ impl ExpirationBucket<()> {
         }
     }
 
-    fn yearly(origin: NaiveDate, years: u32) -> ExpirationBucket<i32> {
+    fn yearly(origin: Date, years: u32) -> ExpirationBucket<i32> {
         let extract = { |epoch: Epoch| epoch.year() };
 
-        let horizon = origin
-            .year()
-            .checked_sub_unsigned(years)
-            .expect("Valid year limit");
+        let horizon = i32::from(origin.year()).saturating_sub_unsigned(years);
 
         ExpirationBucket {
             extract: Box::new(extract),
@@ -215,7 +218,7 @@ impl Default for ExpirationPolicy {
 }
 
 impl ExpirationPolicy {
-    fn policies(&self, origin: NaiveDate) -> Policy {
+    fn policies(&self, origin: Date) -> Policy {
         let policies: Vec<Box<dyn Bucket>> = vec![
             Box::new(ExpirationBucket::daily(origin, self.days)),
             Box::new(ExpirationBucket::weekly(origin, self.weeks)),
@@ -242,21 +245,21 @@ impl ExpirationPolicy {
 
 #[cfg(test)]
 mod test {
-    use chrono::NaiveDate;
+    use jiff::{ToSpan, civil::date};
 
     use super::*;
 
     macro_rules! date {
         ($year:tt / $month:tt / $day:tt) => {
-            NaiveDate::from_ymd_opt($year, $month, $day).unwrap()
+            date($year, $month, $day)
         };
     }
 
-    fn year(n: i32) -> Vec<Epoch> {
+    fn year(n: i16) -> Vec<Epoch> {
         let start = date!(2010 / 1 / 1);
 
         (0..)
-            .map(|d| start + Duration::days(d))
+            .map(|d: i64| start.checked_add(d.days()).unwrap())
             .take_while(|date| date.year() < 2010 + n)
             .map(|date| date.into())
             .collect()
@@ -305,6 +308,19 @@ mod test {
     }
 
     #[test]
+    fn very_long_policy_keeps_everything() {
+        let policy = ExpirationPolicy {
+            days: u32::MAX,
+            weeks: u32::MAX,
+            months: u32::MAX,
+            years: u32::MAX,
+        };
+
+        let expired = policy.expired(date!(2015 / 12 / 31).into(), year(1).into_iter());
+        assert!(expired.is_empty(), "{expired:?}");
+    }
+
+    #[test]
     fn apply_sequentially() {
         let policy_config = ExpirationPolicy::default();
         let origin = date!(2015 / 12 / 31);
@@ -312,7 +328,7 @@ mod test {
         let mut storage: BTreeSet<Epoch> = year(6).into_iter().collect();
 
         for i in 1..90 {
-            let today = origin + Duration::days(i);
+            let today = origin.checked_add(i.days()).unwrap();
             storage.insert(today.into());
 
             let mut policy = policy_config.policies(today);

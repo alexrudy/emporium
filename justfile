@@ -1,7 +1,6 @@
 #!/usr/bin/env just --justfile
 
 nightly := "nightly-2025-06-20"
-msrv := `awk -F'"' '/^rust-version/{print $2}' Cargo.toml`
 pinned-stable := `awk -F'"' '/^channel/{print $2}' rust-toolchain.toml`
 rust := env("RUSTUP_TOOLCHAIN", pinned-stable)
 
@@ -14,7 +13,7 @@ rust := env("RUSTUP_TOOLCHAIN", pinned-stable)
 tls := env("EMPORIUM_TLS", "tls-ring")
 
 # Run all checks
-all: fmt check-all deny clippy examples docs test machete udeps msrv
+all: fmt check-all deny clippy examples docs test machete udeps
     @echo "All checks passed 🍻"
 
 # Check for unused dependencies
@@ -57,11 +56,6 @@ docs:
 # Build and read documentation
 read: docs
     cargo +{{ rust }} doc --all-features --no-deps --open
-
-# Check support for MSRV
-msrv:
-    cargo +{{ msrv }} check --target-dir target/msrv/ --all-targets --all-features
-    cargo +{{ msrv }} doc --target-dir target/msrv/ --all-features --no-deps
 
 alias t := test
 

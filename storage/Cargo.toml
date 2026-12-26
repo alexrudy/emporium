@@ -2,7 +2,6 @@
 name = "storage"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
 license.workspace = true
 description = "Unified storage backends (local, memory, B2, 1Password) built on storage-driver"
 
@@ -10,7 +9,7 @@ description = "Unified storage backends (local, memory, B2, 1Password) built on 
 async-trait.workspace = true
 b2-client = { workspace = true, optional = true }
 camino = { workspace = true, features = ["serde1"] }
-chrono.workspace = true
+jiff.workspace = true
 http.workspace = true
 onepassword = { workspace = true, optional = true }
 serde.workspace = true

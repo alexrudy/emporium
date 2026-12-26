@@ -2,7 +2,6 @@
 name = "octocat"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
 license.workspace = true
 description = "A GitHub App client: installation tokens, API access, and git credential helpers"
 publish.workspace = true
@@ -10,10 +9,10 @@ publish.workspace = true
 [dependencies]
 api-client.workspace = true
 camino.workspace = true
-chrono.workspace = true
 http.workspace = true
 hyperdriver.workspace = true
 jaws.workspace = true
+jiff = { workspace = true, features = ["serde"] }
 serde.workspace = true
 serde_json.workspace = true
 storage.workspace = true

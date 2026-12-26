@@ -7,7 +7,7 @@ use tracing::Instrument;
 
 use crate::error::{StorageError, StorageErrorKind};
 use camino::Utf8Path;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 /// Helper to convert io::Error to StorageError with appropriate kind detection
 fn io_error_to_storage(engine: &'static str, err: io::Error) -> StorageError {
@@ -35,7 +35,7 @@ pub struct Metadata {
     pub size: u64,
 
     /// The creation timestamp of the file.
-    pub created: DateTime<Utc>,
+    pub created: Timestamp,
 }
 
 /// A storage driver, which provides the ability to interact with a storage backend.
@@ -266,7 +266,8 @@ impl DriverUri<()> {
             created: metadata
                 .created()
                 .map_err(|e| io_error_to_storage("tokio::fs", e))?
-                .into(),
+                .try_into()
+                .map_err(|e| StorageError::new("tokio::fs", StorageErrorKind::Io, e))?,
         })
     }
 

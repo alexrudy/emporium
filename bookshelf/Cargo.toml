@@ -2,13 +2,12 @@
 name = "bookshelf"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
 license.workspace = true
 description = "Manage date-indexed collections of objects in cloud storage, with expiration"
 publish.workspace = true
 
 [dependencies]
-chrono.workspace = true
+jiff.workspace = true
 camino.workspace = true
 thiserror.workspace = true
 storage.workspace = true
