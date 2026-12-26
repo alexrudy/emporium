@@ -3117,6 +3117,8 @@ dependencies = [
  "rust-embed",
  "serde",
  "thiserror",
+ "tokio",
+ "tower",
 ]
 
 [[package]]

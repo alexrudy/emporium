@@ -51,8 +51,8 @@ fn a_view_is_a_page_in_the_shared_layout() {
         "<title>Home</title>",
         "Example",
         "Hello Ada",
-        "bootstrap.min.css",
-        "htmx.min.js",
+        "/_assets/bootstrap-5.3.3.min.css",
+        "/_assets/htmx-2.0.4.min.js",
     ] {
         assert!(page.contains(expected), "{expected} not in {page}");
     }
