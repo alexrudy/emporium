@@ -26,6 +26,9 @@ use tower_http::request_id::{
 use tracing::{Span, debug, error, field::Empty, info, info_span};
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
+/// The target of the request span and its events, for use in filters.
+const TARGET: &str = "http::server";
+
 /// Traces the requests of any HTTP [`Service`].
 ///
 /// Each request gets an `X-Request-Id`, unless it arrives with one, and the
@@ -38,6 +41,9 @@ use tracing_opentelemetry::OpenTelemetrySpanExt;
 /// `ERROR` for a server error or a failure of the service or body, and at
 /// `INFO` otherwise, including when the body is dropped before its end. The
 /// latency is measured up to the same point.
+///
+/// The span and events have the target `http::server`, so a filter such as
+/// `info,http::server=warn` keeps only the requests which failed.
 ///
 /// Field names follow the OpenTelemetry HTTP conventions where there is one.
 /// Code which identifies the user can add them with [`record_user_id`].
@@ -119,7 +125,8 @@ where
         let inner = report.span.in_scope(|| {
             let user_agent = req.headers().get(header::USER_AGENT);
             debug!(
-                user_agent.original = user_agent.and_then(|value| value.to_str().ok()),
+                target: TARGET,
+                { user_agent.original = user_agent.and_then(|value| value.to_str().ok()) },
                 "request started"
             );
             self.inner.call(req)
@@ -160,6 +167,7 @@ impl Report {
             None => method.to_string(),
         };
         let span = info_span!(
+            target: TARGET,
             "request",
             otel.name = name.as_str(),
             otel.kind = "server",
@@ -208,13 +216,16 @@ impl Report {
         macro_rules! event {
             ($level:ident, $message:literal $(, $($field:tt)+)?) => {
                 $level!(
-                    http.request.method = %self.method,
-                    http.route = route_name(self.route.as_ref()),
-                    http.response.status_code = status,
-                    latency = latency.as_str(),
-                    http.request_id = header_str(self.request_id.as_ref()),
-                    user.id = self.user_id.get().map(String::as_str),
-                    $($($field)+,)?
+                    target: TARGET,
+                    {
+                        http.request.method = %self.method,
+                        http.route = route_name(self.route.as_ref()),
+                        http.response.status_code = status,
+                        latency = latency.as_str(),
+                        http.request_id = header_str(self.request_id.as_ref()),
+                        user.id = self.user_id.get().map(String::as_str),
+                        $($($field)+,)?
+                    },
                     $message
                 )
             };
