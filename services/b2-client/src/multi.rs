@@ -22,7 +22,7 @@ use storage_driver::{Driver, Metadata, Reader, Writer};
 use crate::application::AuthenticationError;
 use crate::application::AuthenticationErrorKind;
 use crate::application::B2ApplicationKey;
-use crate::client::B2Client;
+use crate::client::{B2Client, UploadSettings};
 
 use super::B2_STORAGE_NAME;
 use super::B2_STORAGE_SCHEME;
@@ -64,6 +64,7 @@ pub struct B2MultiClient {
     client: hyperdriver::client::SharedClientService<Body, Body>,
     buckets: Arc<DashMap<Box<str>, B2BucketStatus>>,
     timeout: SharedDuration,
+    uploads: UploadSettings,
 }
 
 impl B2MultiClient {
@@ -86,7 +87,16 @@ impl B2MultiClient {
                     .collect(),
             ),
             timeout,
+            uploads: Default::default(),
         }
+    }
+
+    /// Set the most data which is uploaded in a single request, for every bucket.
+    ///
+    /// See [`B2Client::with_large_file_threshold`].
+    pub fn with_large_file_threshold(mut self, bytes: usize) -> Self {
+        self.uploads.large_file_threshold = bytes;
+        self
     }
 
     /// Set the client timeout.
@@ -96,6 +106,12 @@ impl B2MultiClient {
 
     /// Get a client for a given bucket.
     async fn get_bucket_client(&self, bucket: &str) -> Result<B2Client, AuthenticationError> {
+        let mut client = self.cached_bucket_client(bucket).await?;
+        client.uploads = self.uploads.clone();
+        Ok(client)
+    }
+
+    async fn cached_bucket_client(&self, bucket: &str) -> Result<B2Client, AuthenticationError> {
         let bucket: Box<str> = bucket.into();
         match &mut self.buckets.entry(bucket.clone()) {
             Entry::Occupied(entry) => match entry.get() {
@@ -146,16 +162,6 @@ impl Driver for B2MultiClient {
     ) -> Result<(), StorageError> {
         let client = self.get_bucket_client(bucket).await?;
         client.upload(bucket, remote, local).await
-    }
-
-    async fn upload_file(
-        &self,
-        bucket: &str,
-        remote: &Utf8Path,
-        local: &Utf8Path,
-    ) -> Result<(), StorageError> {
-        let client = self.get_bucket_client(bucket).await?;
-        client.upload_file(bucket, remote, local).await
     }
 
     async fn download(

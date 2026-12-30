@@ -11,7 +11,6 @@ use http_body_util::BodyExt as _;
 use futures::StreamExt;
 use hyperdriver::Body;
 use tokio::io;
-use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
 
 use echocache::Cached;
@@ -19,7 +18,6 @@ use storage_driver::{Driver, Metadata, Reader, StorageError, StorageErrorKind, W
 
 use crate::application::B2ApplicationKey;
 use crate::application::{AuthenticationError, B2Authorization};
-use crate::errors::B2ErrorCode;
 use crate::errors::B2RequestError;
 use crate::retry::backoff;
 
@@ -43,12 +41,15 @@ type ArcLockMap<K, V> = Arc<DashMap<K, V>>;
 #[derive(Debug, Clone)]
 pub(crate) struct UploadSettings {
     pub(crate) concurrency: usize,
+    /// Raised to the part size if it is smaller.
+    pub(crate) large_file_threshold: usize,
 }
 
 impl Default for UploadSettings {
     fn default() -> Self {
         UploadSettings {
             concurrency: B2_DEFAULT_CONCURRENCY,
+            large_file_threshold: 0,
         }
     }
 }
@@ -96,6 +97,20 @@ impl B2Client {
         }
     }
 
+    /// Set the most data which is uploaded in a single request. Anything longer
+    /// is uploaded as a B2 large file.
+    ///
+    /// This defaults to the part size which B2 recommends, and can't be set below
+    /// it, or above the 5 GB limit which B2 puts on a single upload.
+    ///
+    /// A higher threshold costs memory. An upload can hold one and a half times
+    /// this much while its buffer grows, or this much plus a part for each
+    /// concurrent part upload.
+    pub fn with_large_file_threshold(mut self, bytes: usize) -> Self {
+        self.uploads.large_file_threshold = bytes;
+        self
+    }
+
     pub(crate) fn authorization(&self) -> arc_swap::Guard<Arc<B2Authorization>> {
         self.client.auth()
     }
@@ -138,7 +153,7 @@ macro_rules! auth {
         let mut result = $driver.$method($($args),+).await;
         if let Err(err) = &result {
             if let Some(err) = err.b2() {
-                if matches!(err.kind(), B2ErrorCode::ExpiredAuthToken) {
+                if matches!(err.kind(), $crate::errors::B2ErrorCode::ExpiredAuthToken) {
                     if let Err(error) = $driver.refresh_authorization().await {
                         tracing::error!("Encountered an error refreshing credentials: {error}");
                     } else {
@@ -152,6 +167,7 @@ macro_rules! auth {
     }
 };
 }
+pub(crate) use auth;
 
 impl B2Client {
     async fn impl_download(
@@ -272,32 +288,7 @@ impl Driver for B2Client {
             .id()
             .clone();
 
-        // Read the data before uploading: `auth!` can run the upload a second time,
-        // and the reader can only be consumed once.
-        let mut data = Vec::new();
-        local
-            .read_to_end(&mut data)
-            .await
-            .map_err(io_error_to_storage)?;
-        let data = bytes::Bytes::from(data);
-
-        auth!(self.upload_bytes(bucket_id.clone(), data.clone(), remote, None)).await?;
-        Ok(())
-    }
-
-    async fn upload_file(
-        &self,
-        bucket: &str,
-        remote: &Utf8Path,
-        local: &Utf8Path,
-    ) -> Result<(), StorageError> {
-        let bucket_id = auth!(self.get_bucket(bucket))
-            .await
-            .map_err(B2RequestError::unwrap_arc)?
-            .id()
-            .clone();
-
-        auth!(self.upload_file_from_disk(bucket_id.clone(), local, remote, None)).await?;
+        self.upload_reader(bucket_id, local, remote, None).await?;
         Ok(())
     }
 
