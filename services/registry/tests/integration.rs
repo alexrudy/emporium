@@ -61,7 +61,6 @@ async fn test_blob_upload_and_download() {
             Request::builder()
                 .method("PUT")
                 .uri(format!("{}?digest={}", upload_url, digest))
-                .header("digest", &digest)
                 .body(Body::from(Bytes::from_static(data)))
                 .unwrap(),
         )
@@ -121,7 +120,6 @@ async fn test_blob_head() {
             Request::builder()
                 .method("PUT")
                 .uri(format!("{}?digest={}", upload_url, digest))
-                .header("digest", &digest)
                 .body(Body::from(Bytes::from_static(data)))
                 .unwrap(),
         )
@@ -336,4 +334,102 @@ async fn test_invalid_digest() {
         .unwrap();
 
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+async fn send(app: &axum::Router, request: Request<Body>) -> axum::response::Response {
+    app.clone().oneshot(request).await.unwrap()
+}
+
+fn request(method: &str, uri: &str) -> axum::http::request::Builder {
+    Request::builder().method(method).uri(uri)
+}
+
+async fn start_upload(app: &axum::Router) -> String {
+    let start = request("POST", "/v2/test/repo/blobs/uploads/");
+    let response = send(app, start.body(Body::empty()).unwrap()).await;
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    response.headers()[header::LOCATION]
+        .to_str()
+        .unwrap()
+        .to_string()
+}
+
+/// Docker sends a layer with PATCH, then finishes with an empty PUT.
+#[tokio::test]
+async fn test_chunked_blob_upload() {
+    let app = test_registry();
+    // Larger than axum's default limit for a request body.
+    let data = vec![7u8; 5 * 1024 * 1024];
+    let digest = format!("sha256:{}", hex::encode(Sha256::digest(&data)));
+    let (first, second) = data.split_at(3 * 1024 * 1024);
+    let url = start_upload(&app).await;
+
+    let patch = request("PATCH", &url).body(Body::from(first.to_vec()));
+    let response = send(&app, patch.unwrap()).await;
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    assert_eq!(response.headers()[header::RANGE], "0-3145727");
+
+    let response = send(&app, request("GET", &url).body(Body::empty()).unwrap()).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(response.headers()[header::RANGE], "0-3145727");
+
+    // A chunk which leaves a gap is refused, and does not spoil the upload.
+    let gap = request("PATCH", &url).header(header::CONTENT_RANGE, "4000000-5242879");
+    let response = send(&app, gap.body(Body::from(second.to_vec())).unwrap()).await;
+    assert_eq!(response.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+
+    let patch = request("PATCH", &url).header(header::CONTENT_RANGE, "3145728-5242879");
+    let response = send(&app, patch.body(Body::from(second.to_vec())).unwrap()).await;
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+
+    let put = request("PUT", &format!("{url}?digest={digest}")).body(Body::empty());
+    let response = send(&app, put.unwrap()).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+
+    let blob = format!("/v2/test/repo/blobs/{digest}");
+    let response = send(&app, request("HEAD", &blob).body(Body::empty()).unwrap()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_LENGTH], "5242880");
+
+    let response = send(&app, request("GET", &blob).body(Body::empty()).unwrap()).await;
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX).await;
+    assert_eq!(body.unwrap(), data);
+
+    // The upload is over.
+    let response = send(&app, request("GET", &url).body(Body::empty()).unwrap()).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn test_blob_upload_with_wrong_digest() {
+    let app = test_registry();
+    let url = start_upload(&app).await;
+    let digest = format!("sha256:{}", "0".repeat(64));
+
+    let put = request("PUT", &format!("{url}?digest={digest}")).body(Body::from("data"));
+    let response = send(&app, put.unwrap()).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    let blob = format!("/v2/test/repo/blobs/{digest}");
+    let response = send(&app, request("HEAD", &blob).body(Body::empty()).unwrap()).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn test_cancelled_and_foreign_uploads_are_unknown() {
+    let app = test_registry();
+    let url = start_upload(&app).await;
+
+    let other = url.replace("/test/repo/", "/other/repo/");
+    let response = send(
+        &app,
+        request("PATCH", &other).body(Body::from("x")).unwrap(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    let response = send(&app, request("DELETE", &url).body(Body::empty()).unwrap()).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let response = send(&app, request("PATCH", &url).body(Body::from("x")).unwrap()).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }

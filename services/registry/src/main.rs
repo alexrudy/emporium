@@ -33,6 +33,9 @@ struct Args {
 struct Configuration {
     storage: StorageConfig,
     bucket: Option<String>,
+    /// The path in the bucket to keep everything under.
+    #[serde(default)]
+    prefix: camino::Utf8PathBuf,
 }
 
 #[tokio::main]
@@ -67,6 +70,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync + 'static>>
     let app = RegistryBuilder::new()
         .storage(storage)
         .bucket(bucket)
+        .prefix(configuration.prefix)
         .build();
 
     let addr = SocketAddr::new(args.bind, args.port);

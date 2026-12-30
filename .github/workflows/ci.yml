@@ -50,6 +50,52 @@ jobs:
       - name: just ${{ matrix.recipe }}
         run: just ${{ matrix.recipe }}
 
+  # `just build` skips registry-server, because its required features are off by default.
+  registry-build:
+    name: Build registry-server
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@v7
+      - name: Install rust toolchain
+        run: rustup toolchain install
+      # Built alone, so that no other workspace member adds features to it.
+      - name: Build registry-server
+        run: >
+          cargo build --release --locked --target x86_64-unknown-linux-gnu
+          -p registry --bin registry-server --features cli,b2,tls-aws-lc
+      - uses: actions/upload-artifact@v7
+        with:
+          name: registry-server
+          path: target/x86_64-unknown-linux-gnu/release/registry-server
+          if-no-files-found: error
+          retention-days: 1
+
+  # Separate from the build, so that no build script can ask for a publishing token.
+  registry-publish:
+    name: Publish registry-server
+    needs: [recipes, registry-build]
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: registry-server
+      # Artifacts don't keep the executable bit.
+      - run: chmod +x registry-server
+      # `v1` of this action has no `package` input.
+      - uses: alexrudy/bintainer-publisher@main
+        with:
+          bintainer-url: https://bin.alexrudy.net
+          bastion-url: https://bastion.alexrudy.net
+          client-id: prd.bintainer
+          platform: x86_64-unknown-linux-gnu
+          package: registry
+          binaries: |
+            registry-server
+
   # Rustdoc for docs.alexrudy.tech. It needs nightly, so nothing else waits on it.
   docs-build:
     name: Build docs

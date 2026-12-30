@@ -16,13 +16,15 @@ axum.workspace = true
 bytes.workspace = true
 camino.workspace = true
 clap = { workspace = true, optional = true }
+futures.workspace = true
 hex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 storage.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util"] }
+tokio = { workspace = true, features = ["fs", "io-util", "sync"] }
 toml_edit = { workspace = true, optional = true }
 tower.workspace = true
 tracing.workspace = true
@@ -38,7 +40,6 @@ cli = ["tokio/macros", "tokio/rt-multi-thread", "dep:clap", "dep:toml_edit", "de
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
-tempfile.workspace = true
 tower = { workspace = true, features = ["util"] }
 http-body-util.workspace = true
 hyper = { workspace = true, features = ["client", "http1"] }

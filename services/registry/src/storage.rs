@@ -12,12 +12,17 @@ use crate::error::{RegistryError, RegistryResult};
 pub struct RegistryStorage {
     storage: storage::Storage,
     bucket: String,
+    prefix: Utf8PathBuf,
 }
 
 impl RegistryStorage {
-    /// Create a new registry storage
-    pub fn new(storage: storage::Storage, bucket: String) -> Self {
-        Self { storage, bucket }
+    /// Create a new registry storage, which keeps everything under `prefix` in the bucket
+    pub fn new(storage: storage::Storage, bucket: String, prefix: Utf8PathBuf) -> Self {
+        Self {
+            storage,
+            bucket,
+            prefix,
+        }
     }
 
     /// Get the path for a blob
@@ -26,33 +31,34 @@ impl RegistryStorage {
         // e.g., blobs/sha256/abc123...
         let parts: Vec<&str> = digest.splitn(2, ':').collect();
         if parts.len() == 2 {
-            Utf8PathBuf::from(format!("blobs/{}/{}", parts[0], parts[1]))
+            self.prefix.join(format!("blobs/{}/{}", parts[0], parts[1]))
         } else {
-            Utf8PathBuf::from(format!("blobs/sha256/{}", digest))
+            self.prefix.join(format!("blobs/sha256/{}", digest))
         }
     }
 
     /// Get the path for a manifest
     fn manifest_path(&self, repository: &str, reference: &str) -> Utf8PathBuf {
         // Store manifests as: manifests/<repository>/<reference>
-        Utf8PathBuf::from(format!("manifests/{}/{}", repository, reference))
+        self.prefix
+            .join(format!("manifests/{}/{}", repository, reference))
     }
 
     /// Get the path for a tag
     fn tag_path(&self, repository: &str, tag: &str) -> Utf8PathBuf {
         // Store tag references as: tags/<repository>/<tag>
-        Utf8PathBuf::from(format!("tags/{}/{}", repository, tag))
+        self.prefix.join(format!("tags/{}/{}", repository, tag))
     }
 
-    /// Check if a blob exists
-    pub async fn blob_exists(&self, digest: &str) -> RegistryResult<bool> {
+    /// Get the size of a blob, or `None` if it does not exist
+    pub async fn blob_size(&self, digest: &str) -> RegistryResult<Option<u64>> {
         let path = self.blob_path(digest);
         match self.storage.metadata(&self.bucket, &path).await {
-            Ok(_) => Ok(true),
+            Ok(metadata) => Ok(Some(metadata.size)),
             Err(e) => {
                 // Check if error message contains "Not found"
                 if e.to_string().to_lowercase().contains("not found") {
-                    Ok(false)
+                    Ok(None)
                 } else {
                     Err(e.into())
                 }
@@ -80,24 +86,10 @@ impl RegistryStorage {
         Ok(data)
     }
 
-    /// Store a blob with verification
-    pub async fn put_blob(&self, digest: &str, data: &[u8]) -> RegistryResult<()> {
-        // Verify the digest
-        let computed = format!("sha256:{}", hex::encode(Sha256::digest(data)));
-        if computed != digest {
-            return Err(RegistryError::DigestMismatch {
-                expected: digest.to_string(),
-                actual: computed,
-            });
-        }
-
+    /// Store a blob from a file whose contents have been checked against the digest
+    pub async fn put_blob(&self, digest: &str, file: &Utf8Path) -> RegistryResult<()> {
         let path = self.blob_path(digest);
-        let mut reader = BufReader::new(data);
-
-        self.storage
-            .upload(&self.bucket, &path, &mut reader)
-            .await?;
-
+        self.storage.upload_file(&self.bucket, &path, file).await?;
         Ok(())
     }
 
@@ -221,7 +213,7 @@ impl RegistryStorage {
 
     /// List tags for a repository
     pub async fn list_tags(&self, repository: &str) -> RegistryResult<Vec<String>> {
-        let prefix = Utf8PathBuf::from(format!("tags/{}/", repository));
+        let prefix = self.prefix.join(format!("tags/{}/", repository));
         let files = self
             .storage
             .list(&self.bucket, Some(&prefix))
@@ -250,7 +242,7 @@ mod tests {
 
     fn test_storage() -> RegistryStorage {
         let storage = MemoryStorage::with_buckets(&["test"]);
-        RegistryStorage::new(storage.into(), "test".to_string())
+        RegistryStorage::new(storage.into(), "test".to_string(), Utf8PathBuf::new())
     }
 
     #[tokio::test]
@@ -260,10 +252,16 @@ mod tests {
         let digest = format!("sha256:{}", hex::encode(Sha256::digest(data)));
 
         // Store blob
-        storage.put_blob(&digest, data).await.unwrap();
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), data).unwrap();
+        let path = Utf8Path::from_path(file.path()).unwrap();
+        storage.put_blob(&digest, path).await.unwrap();
 
         // Check it exists
-        assert!(storage.blob_exists(&digest).await.unwrap());
+        assert_eq!(
+            storage.blob_size(&digest).await.unwrap(),
+            Some(data.len() as u64)
+        );
 
         // Retrieve blob
         let retrieved = storage.get_blob(&digest).await.unwrap();
@@ -273,19 +271,7 @@ mod tests {
         storage.delete_blob(&digest).await.unwrap();
 
         // Check it no longer exists
-        assert!(!storage.blob_exists(&digest).await.unwrap());
-    }
-
-    #[tokio::test]
-    async fn test_blob_digest_verification() {
-        let storage = test_storage();
-        let data = b"test data";
-        let wrong_digest =
-            "sha256:0000000000000000000000000000000000000000000000000000000000000000";
-
-        // Attempt to store blob with wrong digest
-        let result = storage.put_blob(wrong_digest, data).await;
-        assert!(result.is_err());
+        assert_eq!(storage.blob_size(&digest).await.unwrap(), None);
     }
 
     #[tokio::test]
@@ -333,6 +319,33 @@ mod tests {
         assert!(tags.contains(&"v1.0".to_string()));
         assert!(tags.contains(&"v1.1".to_string()));
         assert!(tags.contains(&"latest".to_string()));
+    }
+
+    #[tokio::test]
+    async fn test_prefix() {
+        let shared: storage::Storage = MemoryStorage::with_buckets(&["test"]).into();
+        let registry =
+            |prefix: &str| RegistryStorage::new(shared.clone(), "test".to_string(), prefix.into());
+        let staging = registry("stg");
+        staging
+            .put_manifest("test-repo", "latest", b"test manifest")
+            .await
+            .unwrap();
+
+        assert_eq!(staging.list_tags("test-repo").await.unwrap(), ["latest"]);
+        assert!(staging.get_manifest("test-repo", "latest").await.is_ok());
+
+        // Nothing is written outside the prefix, or seen from another one.
+        let files = shared.list("test", None).await.unwrap();
+        assert_eq!(files.len(), 2);
+        assert!(files.iter().all(|file| file.starts_with("stg/")));
+        assert!(
+            registry("")
+                .list_tags("test-repo")
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[tokio::test]
