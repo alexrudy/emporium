@@ -4,10 +4,9 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use camino::Utf8PathBuf;
-use futures::FutureExt;
 use storage_driver::Reader;
 use tokio::io::AsyncReadExt;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinError, JoinSet};
 
 use api_client::Secret;
 use camino::Utf8Path;
@@ -23,6 +22,16 @@ use crate::file::FileID;
 use crate::file::{BzMime, FileInfo};
 use crate::retry::{backoff, is_retryable_upload};
 use crate::{B2Client, B2RequestError, bucket::BucketID, errors::B2ResponseExt};
+
+/// The part number and digest of each uploaded part.
+type PartUploads = JoinSet<Result<(usize, FileDigest), B2RequestError>>;
+
+fn part_result(
+    result: Result<Result<(usize, FileDigest), B2RequestError>, JoinError>,
+) -> Result<(usize, FileDigest), B2RequestError> {
+    // Part uploads are only aborted once their results are no longer wanted.
+    result.unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()))
+}
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -307,14 +316,13 @@ impl B2Client {
     #[tracing::instrument(level = "debug", "part", skip_all, fields(part=%part))]
     async fn upload_part_inner(
         &self,
-        semaphore: Arc<tokio::sync::Semaphore>,
+        permit: tokio::sync::OwnedSemaphorePermit,
         mut file: &mut Reader<'_>,
         part: usize,
         part_size: usize,
         info: &FileInfo,
-    ) -> Result<Option<JoinHandle<Result<FileDigest, B2RequestError>>>, B2RequestError> {
-        let permit = semaphore.clone().acquire_owned().await.unwrap();
-
+        uploads: &mut PartUploads,
+    ) -> Result<(), B2RequestError> {
         tracing::trace!("Gathering chunk");
         let mut buffer = Vec::with_capacity(part_size);
         let mut chunk = (&mut file).take(part_size as u64);
@@ -329,7 +337,7 @@ impl B2Client {
 
         if buffer.is_empty() {
             tracing::trace!("Empty buffer, breaking");
-            return Ok(None);
+            return Ok(());
         }
 
         tracing::trace!("Preparing upload");
@@ -337,7 +345,7 @@ impl B2Client {
         let mut uploader = self.b2_get_upload_part_url(file_id.clone()).await?;
         let client = self.clone();
         tracing::trace!("Spawning upload");
-        let handle = tokio::spawn(
+        uploads.spawn(
             async move {
                 tracing::trace!("digesting");
                 let buffer = bytes::Bytes::from(buffer);
@@ -359,7 +367,7 @@ impl B2Client {
                         .b2_upload_part(body, part, digest.content_length(), digest.digest())
                         .await
                     {
-                        Ok(()) => return Ok::<_, B2RequestError>(digest),
+                        Ok(()) => return Ok::<_, B2RequestError>((part, digest)),
                         Err(error) => {
                             let wait = is_retryable_upload(&backoff, &error)
                                 .then(|| backoff.next_delay(None))
@@ -376,7 +384,7 @@ impl B2Client {
             }
             .in_current_span(),
         );
-        Ok(Some(handle))
+        Ok(())
     }
 
     async fn upload_multipart_inner(
@@ -386,35 +394,35 @@ impl B2Client {
         part_size: usize,
         info: &FileInfo,
         content_length: usize,
+        uploads: &mut PartUploads,
     ) -> Result<(), B2RequestError> {
         tracing::debug!("File {filename} is larger than 1GB, using large file upload");
 
         let semaphore = Arc::new(tokio::sync::Semaphore::new(self.uploads.concurrency));
         let parts = (content_length / part_size) + 1;
-
-        let mut handles = Vec::with_capacity(parts);
+        let mut digests = Vec::with_capacity(parts);
 
         for part in 1..=parts {
-            let handle = self
-                .upload_part_inner(semaphore.clone(), file, part, part_size, info)
-                .await?;
-            if let Some(handle) = handle {
-                handles.push(handle.map(|r| match r {
-                    Ok(Ok(sha)) => Ok(sha),
-                    Ok(Err(error)) => Err(error),
-                    Err(_) => panic!("upload task paniced"),
-                }));
+            let permit = semaphore.clone().acquire_owned().await.unwrap();
+
+            // Stop reading the file as soon as any part has failed.
+            while let Some(result) = uploads.try_join_next() {
+                digests.push(part_result(result)?);
             }
+
+            self.upload_part_inner(permit, file, part, part_size, info, uploads)
+                .await?;
         }
 
-        semaphore.close();
-
         tracing::trace!("Waiting for uploads to complete");
-        let digests = futures::future::try_join_all(handles).await?;
-        let parts_uploaded = digests.len();
-        tracing::debug!("Uploaded {filename} in {parts_uploaded} parts");
+        while let Some(result) = uploads.join_next().await {
+            digests.push(part_result(result)?);
+        }
+        tracing::debug!("Uploaded {filename} in {} parts", digests.len());
 
-        let shas: Vec<[u8; 20]> = digests.iter().map(|d| d.digest).collect();
+        // Parts finish in any order, but B2 wants their digests in part order.
+        digests.sort_unstable_by_key(|(part, _)| *part);
+        let shas: Vec<[u8; 20]> = digests.iter().map(|(_, d)| d.digest).collect();
 
         self.b2_finish_large_file(info, &shas).await?;
 
@@ -560,6 +568,10 @@ impl B2Client {
 
         tracing::debug!(file=?info.id(), "Starting Multi-part upload");
 
+        // Dropping the set, including when this future is dropped, aborts the
+        // uploads which are still running.
+        let mut uploads = PartUploads::new();
+
         match self
             .upload_multipart_inner(
                 file,
@@ -567,6 +579,7 @@ impl B2Client {
                 self.authorization().recommended_part_size(),
                 &info,
                 content_length,
+                &mut uploads,
             )
             .await
         {
@@ -577,10 +590,93 @@ impl B2Client {
             Err(error) => {
                 tracing::error!(file=?info.id(), "Error during multi-part upload: {error}");
 
+                // Wait for the parts to stop before cancelling the file.
+                uploads.shutdown().await;
                 let _ = self.b2_cancel_large_file(&info).await;
 
                 Err(error)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    use hyperdriver::service::SharedService;
+
+    use crate::B2ApplicationKey;
+    use crate::application::B2Authorization;
+
+    use super::*;
+
+    /// Records when it is dropped, along with the upload which owned it.
+    struct OnDrop(Arc<Mutex<Vec<String>>>);
+
+    impl Drop for OnDrop {
+        fn drop(&mut self) {
+            self.0.lock().unwrap().push("part 1 stopped".into());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn failed_part_stops_the_others_before_cancelling() {
+        const FILE: &str = r#"{"accountId":"a","action":"start","bucketId":"b","contentLength":0,"contentType":"b2/x-auto","fileId":"f","fileName":"file","uploadTimestamp":1}"#;
+        const UPLOAD_URL: &str =
+            r#"{"uploadUrl":"https://upload.backblaze.test/upload","authorizationToken":"t"}"#;
+
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let seen = events.clone();
+        let service = tower::service_fn(move |req: http::Request<Body>| {
+            let seen = seen.clone();
+            async move {
+                let path = req.uri().path().to_owned();
+                let (status, body) = match path.as_str() {
+                    "/upload" if req.headers()["X-Bz-Part-Number"] == "1" => {
+                        // This upload never finishes by itself.
+                        let _guard = OnDrop(seen);
+                        std::future::pending::<()>().await;
+                        unreachable!()
+                    }
+                    "/upload" => {
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        (
+                            400,
+                            r#"{"status":400,"code":"bad_request","message":"bad part"}"#,
+                        )
+                    }
+                    "/b2api/v2/b2_get_upload_part_url" => (200, UPLOAD_URL),
+                    "/b2api/v2/b2_cancel_large_file" => {
+                        seen.lock().unwrap().push("cancelled".into());
+                        (200, FILE)
+                    }
+                    _ => (200, FILE),
+                };
+                Ok::<_, hyperdriver::client::Error>(
+                    http::Response::builder()
+                        .status(status)
+                        .body(Body::from(body.to_owned()))
+                        .unwrap(),
+                )
+            }
+        });
+
+        let mut authorization = B2Authorization::test();
+        authorization.recommended_part_size = 4;
+        let client = B2Client::from_client_and_authorization(
+            SharedService::new(service),
+            authorization,
+            B2ApplicationKey::test(),
+        );
+
+        let mut data: &[u8] = b"12345678";
+        client
+            .upload_large_file("b".to_owned().into(), &mut data, "file".into(), None, 8)
+            .await
+            .unwrap_err();
+
+        assert_eq!(*events.lock().unwrap(), ["part 1 stopped", "cancelled"]);
     }
 }
