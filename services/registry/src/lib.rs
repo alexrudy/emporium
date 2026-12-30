@@ -34,6 +34,7 @@ mod blob;
 mod error;
 mod manifest;
 mod storage;
+mod upload;
 
 pub use ::axum::Router;
 pub use api::RegistryBuilder;

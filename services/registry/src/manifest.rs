@@ -1,6 +1,6 @@
 //! Manifest operations for the registry
 
-use axum::extract::{Path, State};
+use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -10,11 +10,15 @@ use serde::Deserialize;
 use sha2::Digest;
 
 use crate::Repository;
+use crate::api::RegistryState;
 use crate::error::{RegistryError, RegistryResult};
 use crate::storage::RegistryStorage;
 
+/// The largest manifest accepted, which the specification says should be at least 4 MiB
+const MANIFEST_LIMIT: usize = 4 * 1024 * 1024;
+
 /// Router for manifest operations
-pub fn router() -> Router<RegistryStorage> {
+pub fn router() -> Router<RegistryState> {
     Router::new()
         .route(
             "/v2/{name}/manifests/{reference}",
@@ -32,6 +36,7 @@ pub fn router() -> Router<RegistryStorage> {
         )
         .route("/v2/{name}/tags/list", get(list_tags))
         .route("/v2/{org}/{name}/tags/list", get(list_tags))
+        .layer(DefaultBodyLimit::max(MANIFEST_LIMIT))
 }
 
 #[derive(Debug, Deserialize)]

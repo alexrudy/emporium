@@ -1904,6 +1904,7 @@ dependencies = [
  "bytes",
  "camino",
  "clap",
+ "futures",
  "hex",
  "http-body-util",
  "hyper",

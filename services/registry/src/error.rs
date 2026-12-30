@@ -57,15 +57,19 @@ pub enum RegistryError {
     /// Blob upload invalid
     #[error("blob upload invalid: {0}")]
     BlobUploadInvalid(String),
+
+    /// Blob upload not found
+    #[error("blob upload not found: {0}")]
+    BlobUploadUnknown(String),
 }
 
 impl RegistryError {
     /// Get the HTTP status code for this error
     pub fn status_code(&self) -> StatusCode {
         match self {
-            RegistryError::BlobNotFound(_) | RegistryError::ManifestNotFound(_) => {
-                StatusCode::NOT_FOUND
-            }
+            RegistryError::BlobNotFound(_)
+            | RegistryError::ManifestNotFound(_)
+            | RegistryError::BlobUploadUnknown(_) => StatusCode::NOT_FOUND,
             RegistryError::InvalidDigest(_)
             | RegistryError::InvalidManifest(_)
             | RegistryError::InvalidRepository(_)
@@ -87,8 +91,9 @@ impl RegistryError {
             RegistryError::UnsupportedManifestType(_) => "MANIFEST_INVALID",
             RegistryError::DigestMismatch { .. } => "DIGEST_INVALID",
             RegistryError::InvalidRepository(_) => "NAME_INVALID",
-            RegistryError::RangeNotSatisfiable => "BLOB_UNKNOWN",
+            RegistryError::RangeNotSatisfiable => "BLOB_UPLOAD_INVALID",
             RegistryError::BlobUploadInvalid(_) => "BLOB_UPLOAD_INVALID",
+            RegistryError::BlobUploadUnknown(_) => "BLOB_UPLOAD_UNKNOWN",
             RegistryError::Storage(_) | RegistryError::Io(_) => "UNKNOWN",
         }
     }
