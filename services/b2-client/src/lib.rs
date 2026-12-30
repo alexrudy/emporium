@@ -16,12 +16,6 @@ const B2_STORAGE_NAME: &str = "B2";
 /// URL Scheme which should be registered for this storage driver.
 const B2_STORAGE_SCHEME: &str = "b2";
 
-/// The maximum file size for a single file upload.
-///
-/// This is a limitation of the B2 API. Nominally, this values is 5GB,
-/// but we can split up smaller files if we want, so we do that here.
-const B2_LARGE_FILE_SIZE: usize = 1024 * 1024 * 1024; // 1GB
-
 /// Number of file parts to simultaneously upload.
 const B2_DEFAULT_CONCURRENCY: usize = 4;
 

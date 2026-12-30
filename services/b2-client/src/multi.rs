@@ -148,16 +148,6 @@ impl Driver for B2MultiClient {
         client.upload(bucket, remote, local).await
     }
 
-    async fn upload_file(
-        &self,
-        bucket: &str,
-        remote: &Utf8Path,
-        local: &Utf8Path,
-    ) -> Result<(), StorageError> {
-        let client = self.get_bucket_client(bucket).await?;
-        client.upload_file(bucket, remote, local).await
-    }
-
     async fn download(
         &self,
         bucket: &str,

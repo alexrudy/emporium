@@ -11,7 +11,6 @@ use http_body_util::BodyExt as _;
 use futures::StreamExt;
 use hyperdriver::Body;
 use tokio::io;
-use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
 
 use echocache::Cached;
@@ -19,7 +18,6 @@ use storage_driver::{Driver, Metadata, Reader, StorageError, StorageErrorKind, W
 
 use crate::application::B2ApplicationKey;
 use crate::application::{AuthenticationError, B2Authorization};
-use crate::errors::B2ErrorCode;
 use crate::errors::B2RequestError;
 use crate::retry::backoff;
 
@@ -138,7 +136,7 @@ macro_rules! auth {
         let mut result = $driver.$method($($args),+).await;
         if let Err(err) = &result {
             if let Some(err) = err.b2() {
-                if matches!(err.kind(), B2ErrorCode::ExpiredAuthToken) {
+                if matches!(err.kind(), $crate::errors::B2ErrorCode::ExpiredAuthToken) {
                     if let Err(error) = $driver.refresh_authorization().await {
                         tracing::error!("Encountered an error refreshing credentials: {error}");
                     } else {
@@ -152,6 +150,7 @@ macro_rules! auth {
     }
 };
 }
+pub(crate) use auth;
 
 impl B2Client {
     async fn impl_download(
@@ -272,32 +271,7 @@ impl Driver for B2Client {
             .id()
             .clone();
 
-        // Read the data before uploading: `auth!` can run the upload a second time,
-        // and the reader can only be consumed once.
-        let mut data = Vec::new();
-        local
-            .read_to_end(&mut data)
-            .await
-            .map_err(io_error_to_storage)?;
-        let data = bytes::Bytes::from(data);
-
-        auth!(self.upload_bytes(bucket_id.clone(), data.clone(), remote, None)).await?;
-        Ok(())
-    }
-
-    async fn upload_file(
-        &self,
-        bucket: &str,
-        remote: &Utf8Path,
-        local: &Utf8Path,
-    ) -> Result<(), StorageError> {
-        let bucket_id = auth!(self.get_bucket(bucket))
-            .await
-            .map_err(B2RequestError::unwrap_arc)?
-            .id()
-            .clone();
-
-        auth!(self.upload_file_from_disk(bucket_id.clone(), local, remote, None)).await?;
+        self.upload_reader(bucket_id, local, remote, None).await?;
         Ok(())
     }
 
