@@ -16,6 +16,9 @@ const B2_STORAGE_NAME: &str = "B2";
 /// URL Scheme which should be registered for this storage driver.
 const B2_STORAGE_SCHEME: &str = "b2";
 
+/// The largest file which B2 accepts in a single upload.
+const B2_MAX_SINGLE_UPLOAD: usize = 5_000_000_000;
+
 /// Number of file parts to simultaneously upload.
 const B2_DEFAULT_CONCURRENCY: usize = 4;
 

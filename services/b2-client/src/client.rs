@@ -41,12 +41,15 @@ type ArcLockMap<K, V> = Arc<DashMap<K, V>>;
 #[derive(Debug, Clone)]
 pub(crate) struct UploadSettings {
     pub(crate) concurrency: usize,
+    /// Raised to the part size if it is smaller.
+    pub(crate) large_file_threshold: usize,
 }
 
 impl Default for UploadSettings {
     fn default() -> Self {
         UploadSettings {
             concurrency: B2_DEFAULT_CONCURRENCY,
+            large_file_threshold: 0,
         }
     }
 }
@@ -92,6 +95,20 @@ impl B2Client {
             buckets: Default::default(),
             uploads: Default::default(),
         }
+    }
+
+    /// Set the most data which is uploaded in a single request. Anything longer
+    /// is uploaded as a B2 large file.
+    ///
+    /// This defaults to the part size which B2 recommends, and can't be set below
+    /// it, or above the 5 GB limit which B2 puts on a single upload.
+    ///
+    /// A higher threshold costs memory. An upload can hold one and a half times
+    /// this much while its buffer grows, or this much plus a part for each
+    /// concurrent part upload.
+    pub fn with_large_file_threshold(mut self, bytes: usize) -> Self {
+        self.uploads.large_file_threshold = bytes;
+        self
     }
 
     pub(crate) fn authorization(&self) -> arc_swap::Guard<Arc<B2Authorization>> {

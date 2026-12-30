@@ -90,11 +90,9 @@ struct CancelLargeFileBody {
 
 /// Read up to `limit` bytes, fewer only at the end of the data.
 ///
-/// The buffer starts with `capacity` and grows as data arrives, so that reading
+/// The data is appended to `part`, which grows as data arrives, so that reading
 /// a small file doesn't allocate a whole part.
-async fn read_part(reader: &mut Reader<'_>, limit: usize, capacity: usize) -> io::Result<Bytes> {
-    let mut part = Vec::with_capacity(capacity);
-
+async fn read_part(reader: &mut Reader<'_>, limit: usize, mut part: Vec<u8>) -> io::Result<Bytes> {
     while part.len() < limit {
         let chunk = reader.fill_buf().await?;
         if chunk.is_empty() {
@@ -359,7 +357,7 @@ impl B2Client {
 
     async fn upload_multipart_inner(
         &self,
-        first: Bytes,
+        mut buffered: Bytes,
         file: &mut Reader<'_>,
         part_size: usize,
         info: &FileInfo,
@@ -369,7 +367,7 @@ impl B2Client {
         // to one part for each concurrent upload.
         let semaphore = Arc::new(tokio::sync::Semaphore::new(self.uploads.concurrency));
         let mut permit = semaphore.clone().acquire_owned().await.unwrap();
-        let mut part = first;
+        let mut part = buffered.split_to(part_size);
         let mut number = 1;
         let mut digests = Vec::new();
 
@@ -383,7 +381,14 @@ impl B2Client {
                 digests.push(part_result(result)?);
             }
 
-            part = read_part(file, part_size, part_size).await?;
+            // Send what has already been read before reading any more.
+            part = if buffered.len() >= part_size {
+                buffered.split_to(part_size)
+            } else {
+                let mut start = Vec::with_capacity(part_size);
+                start.extend_from_slice(&std::mem::take(&mut buffered));
+                read_part(file, part_size, start).await?
+            };
             if part.is_empty() {
                 break;
             }
@@ -407,8 +412,8 @@ impl B2Client {
 
     /// Upload everything left in `file`, holding only a few parts of it in memory.
     ///
-    /// Data which fits in one part is uploaded directly, and anything longer as a
-    /// B2 large file. The reader can only be consumed once, so each request
+    /// Data up to the large file threshold is uploaded directly, and anything
+    /// longer as a B2 large file. The reader can only be consumed once, so each request
     /// refreshes an expired authorization itself, and callers must not repeat
     /// the whole upload.
     #[tracing::instrument(level = "debug", skip_all, fields(%bucket, remote=%filename.file_name().unwrap()))]
@@ -420,10 +425,16 @@ impl B2Client {
         content_type: Option<mime::Mime>,
     ) -> Result<(), B2RequestError> {
         let part_size = self.authorization().recommended_part_size();
-        let first = read_part(file, part_size, 0).await?;
+        // B2 rejects a large file with only one part, so the threshold can't be
+        // smaller than a part.
+        let threshold = self
+            .uploads
+            .large_file_threshold
+            .min(crate::B2_MAX_SINGLE_UPLOAD)
+            .max(part_size);
+        let first = read_part(file, threshold, Vec::new()).await?;
 
-        // B2 rejects a large file with only one part.
-        if first.len() < part_size || file.fill_buf().await?.is_empty() {
+        if first.len() < threshold || file.fill_buf().await?.is_empty() {
             self.upload_bytes(bucket, first, filename, content_type)
                 .await
         } else {
@@ -596,9 +607,9 @@ mod tests {
         assert_eq!(*events.lock().unwrap(), ["part 1 stopped", "cancelled"]);
     }
 
-    /// Upload `data` with 4 byte parts, expiring the authorization token on the
+    /// Upload `data` with 4 byte parts and the given threshold, expiring the authorization token on the
     /// first request to each of the `expire` paths. Returns the requests made.
-    async fn upload(data: &[u8], expire: &[&'static str]) -> Vec<String> {
+    async fn upload(data: &[u8], threshold: usize, expire: &[&'static str]) -> Vec<String> {
         const AUTHORIZATION: &str = r#"{"accountId":"a","authorizationToken":"t","apiUrl":"https://api.backblazeb2.test","downloadUrl":"https://f999.backblazeb2.test","recommendedPartSize":4}"#;
         const FILE: &str = r#"{"accountId":"a","action":"start","bucketId":"b","contentLength":0,"contentType":"b2/x-auto","fileId":"f","fileName":"file","uploadTimestamp":1}"#;
 
@@ -658,7 +669,8 @@ mod tests {
             SharedService::new(service),
             authorization,
             B2ApplicationKey::test(),
-        );
+        )
+        .with_large_file_threshold(threshold);
 
         let mut data = data;
         client
@@ -681,9 +693,9 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn data_which_fits_in_one_part_is_uploaded_directly() {
-        assert_eq!(upload(b"", &[]).await, ["b2_get_upload_url", "file: "]);
+        assert_eq!(upload(b"", 0, &[]).await, ["b2_get_upload_url", "file: "]);
         assert_eq!(
-            upload(b"1234", &[]).await,
+            upload(b"1234", 0, &[]).await,
             ["b2_get_upload_url", "file: 1234"]
         );
     }
@@ -691,7 +703,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn longer_data_is_uploaded_in_parts() {
         assert_eq!(
-            upload(b"123456789", &[]).await,
+            upload(b"123456789", 0, &[]).await,
             [
                 "b2_start_large_file",
                 "b2_get_upload_part_url",
@@ -706,9 +718,25 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn threshold_delays_the_switch_to_parts() {
+        assert_eq!(
+            upload(b"123456", 6, &[]).await,
+            ["b2_get_upload_url", "file: 123456"]
+        );
+
+        // Both a threshold within a part, and one covering several of them.
+        for threshold in [6, 9] {
+            let requests = upload(b"1234567890", threshold, &[]).await;
+            let parts: Vec<_> = requests.iter().filter(|r| r.starts_with("part ")).collect();
+            assert_eq!(parts, ["part 1: 1234", "part 2: 5678", "part 3: 90"]);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn expired_authorization_is_refreshed_during_a_large_upload() {
         let requests = upload(
             b"12345",
+            0,
             &[
                 "b2_start_large_file",
                 "b2_get_upload_part_url",
