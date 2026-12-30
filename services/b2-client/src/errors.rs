@@ -218,7 +218,11 @@ impl From<B2RequestError> for StorageError {
                     }
                 }
             }
-            B2RequestError::Io(_) => StorageErrorKind::Io,
+            B2RequestError::Io(error) => match error.kind() {
+                std::io::ErrorKind::NotFound => StorageErrorKind::NotFound,
+                std::io::ErrorKind::PermissionDenied => StorageErrorKind::PermissionDenied,
+                _ => StorageErrorKind::Io,
+            },
             B2RequestError::NoCredentials(_) => StorageErrorKind::PermissionDenied,
             B2RequestError::BucketNotFound(_) => StorageErrorKind::NotFound,
             B2RequestError::Serde(_, _) => StorageErrorKind::SerializationError,

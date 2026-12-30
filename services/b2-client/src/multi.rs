@@ -148,6 +148,16 @@ impl Driver for B2MultiClient {
         client.upload(bucket, remote, local).await
     }
 
+    async fn upload_file(
+        &self,
+        bucket: &str,
+        remote: &Utf8Path,
+        local: &Utf8Path,
+    ) -> Result<(), StorageError> {
+        let client = self.get_bucket_client(bucket).await?;
+        client.upload_file(bucket, remote, local).await
+    }
+
     async fn download(
         &self,
         bucket: &str,
@@ -165,5 +175,42 @@ impl Driver for B2MultiClient {
     ) -> Result<Vec<String>, StorageError> {
         let client = self.get_bucket_client(bucket).await?;
         client.list(bucket, prefix).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use storage_driver::StorageErrorKind;
+
+    use crate::application::B2Authorization;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn upload_of_a_missing_file_is_not_found() {
+        let mut mock = api_client::mock::MockService::new();
+        mock.add(
+            "/b2api/v2/b2_list_buckets",
+            http::StatusCode::OK,
+            http::HeaderMap::new(),
+            br#"{"buckets":[{"bucketId":"b","bucketName":"b","bucketType":"allPrivate"}]}"#
+                .to_vec(),
+        );
+        let client = B2Client::from_client_and_authorization(
+            hyperdriver::service::SharedService::new(mock),
+            B2Authorization::test(),
+            B2ApplicationKey::test(),
+        );
+        let multi = B2MultiClient::new(HashMap::new());
+        multi
+            .buckets
+            .insert("b".into(), B2BucketStatus::Authorized(client));
+
+        let error = multi
+            .upload_file("b", "file".into(), "/does/not/exist".into())
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.kind(), StorageErrorKind::NotFound);
     }
 }

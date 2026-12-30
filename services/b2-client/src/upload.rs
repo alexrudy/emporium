@@ -518,16 +518,15 @@ impl B2Client {
         tracing::trace!("Computing SHA1 file digest");
         let filename = local.to_owned();
         let digest = tokio::task::spawn_blocking(move || {
-            let file = std::fs::File::open(filename).expect("open file");
-            let mut rdr = io::BufReader::new(file);
-            digest(&mut rdr).expect("digest")
+            let file = std::fs::File::open(filename)?;
+            digest(io::BufReader::new(file))
         })
         .in_current_span()
         .await
-        .expect("blocking thread");
+        .expect("blocking thread")?;
 
         tracing::trace!("Preparing reader stream for send");
-        let mut file = tokio::io::BufReader::new(tokio::fs::File::open(local).await.unwrap());
+        let mut file = tokio::io::BufReader::new(tokio::fs::File::open(local).await?);
 
         tracing::trace!("uploading");
         self.upload_inner(
