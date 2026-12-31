@@ -597,8 +597,8 @@ mod tests {
                             r#"{"status":400,"code":"bad_request","message":"bad part"}"#,
                         )
                     }
-                    "/b2api/v2/b2_get_upload_part_url" => (200, UPLOAD_URL),
-                    "/b2api/v2/b2_cancel_large_file" => {
+                    "/b2api/v4/b2_get_upload_part_url" => (200, UPLOAD_URL),
+                    "/b2api/v4/b2_cancel_large_file" => {
                         seen.lock().unwrap().push("cancelled".into());
                         (200, FILE)
                     }
@@ -614,7 +614,7 @@ mod tests {
         });
 
         let mut authorization = B2Authorization::test();
-        authorization.recommended_part_size = 4;
+        authorization.api_info.storage_api.recommended_part_size = 4;
         let client = B2Client::from_client_and_authorization(
             SharedService::new(service),
             authorization,
@@ -640,7 +640,7 @@ mod tests {
         threshold: usize,
         expire: &[&'static str],
     ) -> (Vec<String>, Option<serde_json::Value>) {
-        const AUTHORIZATION: &str = r#"{"accountId":"a","authorizationToken":"t","apiUrl":"https://api.backblazeb2.test","downloadUrl":"https://f999.backblazeb2.test","recommendedPartSize":4}"#;
+        const AUTHORIZATION: &str = r#"{"accountId":"a","authorizationToken":"t","apiInfo":{"storageApi":{"apiUrl":"https://api.backblazeb2.test","downloadUrl":"https://f999.backblazeb2.test","recommendedPartSize":4}}}"#;
         const FILE: &str = r#"{"accountId":"a","action":"start","bucketId":"b","contentLength":0,"contentType":"b2/x-auto","fileId":"f","fileName":"file","uploadTimestamp":1}"#;
 
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -704,7 +704,7 @@ mod tests {
         });
 
         let mut authorization = B2Authorization::test();
-        authorization.recommended_part_size = 4;
+        authorization.api_info.storage_api.recommended_part_size = 4;
         let client = B2Client::from_client_and_authorization(
             SharedService::new(service),
             authorization,

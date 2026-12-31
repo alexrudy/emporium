@@ -282,7 +282,7 @@ mod tests {
     async fn cache_get_bucket() {
         let mut mock = api_client::mock::MockService::new();
         mock.add(
-            "/b2api/v2/b2_list_buckets",
+            "/b2api/v4/b2_list_buckets",
             http::StatusCode::OK,
             http::HeaderMap::new(),
             serde_json::to_vec(&json! {
@@ -316,7 +316,7 @@ mod tests {
     async fn driver_reuses_cached_bucket() {
         let mut mock = api_client::mock::MockService::new();
         mock.add(
-            "/b2api/v2/b2_list_buckets",
+            "/b2api/v4/b2_list_buckets",
             http::StatusCode::OK,
             http::HeaderMap::new(),
             serde_json::to_vec(&json! {
@@ -333,7 +333,7 @@ mod tests {
             .unwrap(),
         );
         mock.add(
-            "/b2api/v2/b2_list_file_names",
+            "/b2api/v4/b2_list_file_names",
             http::StatusCode::OK,
             http::HeaderMap::new(),
             serde_json::to_vec(&json!({ "files": [], "nextFileName": null })).unwrap(),
@@ -365,7 +365,7 @@ mod tests {
     async fn missing_bucket_is_not_found() {
         let mut mock = api_client::mock::MockService::new();
         mock.add(
-            "/b2api/v2/b2_list_buckets",
+            "/b2api/v4/b2_list_buckets",
             http::StatusCode::OK,
             http::HeaderMap::new(),
             serde_json::to_vec(&json!({ "buckets": [] })).unwrap(),

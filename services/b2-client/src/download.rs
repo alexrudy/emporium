@@ -5,7 +5,7 @@ use http::{StatusCode, header};
 use hyperdriver::Body;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 
-use crate::{B2Client, B2RequestError, errors::B2ResponseExt};
+use crate::{B2Client, B2RequestError, application::b2_api_url, errors::B2ResponseExt};
 const B2_FILE_URL_BASE: &str = "file";
 
 /// Bytes which stay as they are in a path segment of a download URL: the RFC 3986
@@ -40,13 +40,12 @@ impl B2Client {
         file_id: &str,
         offset: u64,
     ) -> Result<Response, B2RequestError> {
-        let url = self
-            .authorization()
-            .download_url
-            .clone()
-            .join("b2api/v2/b2_download_file_by_id")
-            .append_query(&[("fileId", file_id)])
-            .map_err(|error| B2RequestError::Body(error.into()))?;
+        let url = b2_api_url(
+            self.authorization().download_url(),
+            "b2_download_file_by_id",
+        )
+        .append_query(&[("fileId", file_id)])
+        .map_err(|error| B2RequestError::Body(error.into()))?;
 
         let mut request = self.b2_download_request(url);
         request
@@ -108,7 +107,7 @@ impl B2Client {
         let bucket = utf8_percent_encode(bucket, B2_PATH_SEGMENT);
         let path = format!("{B2_FILE_URL_BASE}/{bucket}/{name}");
 
-        let url = self.authorization().download_url.clone();
+        let url = self.authorization().download_url().clone();
         url.join(path)
     }
 }
@@ -154,7 +153,8 @@ mod test {
         });
 
         let mut authorization = B2Authorization::test();
-        authorization.download_url = format!("http://{address}").parse().unwrap();
+        authorization.api_info.storage_api.download_url =
+            format!("http://{address}").parse().unwrap();
         let client = B2Client::from_client_and_authorization(
             hyperdriver::Client::build_tcp_http().build_service(),
             authorization,
@@ -186,7 +186,7 @@ mod test {
 
         result.unwrap();
         assert_eq!(data, b"hello world");
-        assert!(requests[1].starts_with("get /b2api/v2/b2_download_file_by_id?fileid=4_zabc "));
+        assert!(requests[1].starts_with("get /b2api/v4/b2_download_file_by_id?fileid=4_zabc "));
         assert!(requests[1].contains("range: bytes=5-\r\n"));
     }
 

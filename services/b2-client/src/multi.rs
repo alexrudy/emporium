@@ -1,7 +1,7 @@
 //! Access to B2 using separate credentials per bucket.
 //!
-//! B2 doesn't allow keys to access multiple specific buckets, they either access
-//! all buckets, or just a single bucket.
+//! This is for credentials which are separate for each bucket. A single key which
+//! can access several buckets, or all of them, works with [`B2Client`] instead.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -58,11 +58,10 @@ impl B2MultiConfig {
 
 /// API Client for accessing B2 with a separate key per bucket
 ///
-/// B2 doesn't allow keys to access multiple specific buckets, they either access
-/// all buckets, or just a single bucket. This client is really a meta-client
-/// which supports access to many buckets, each with their own key. Clients
-/// are created on-demand, and then used to access B2 APIs. The underlying transport
-/// usese Reqwest, and is shared among all clients.
+/// A single key which can access several buckets, or all of them, works with
+/// [`B2Client`] instead. This client is really a meta-client which supports access
+/// to many buckets, each with their own key. Clients are created on-demand, and then
+/// used to access B2 APIs. The underlying transport is shared among all clients.
 #[derive(Debug, Clone)]
 pub struct B2MultiClient {
     client: hyperdriver::client::SharedClientService<Body, Body>,
@@ -224,7 +223,7 @@ mod tests {
 
     use super::*;
 
-    const AUTHORIZATION: &str = r#"{"accountId":"a","authorizationToken":"t","apiUrl":"https://api.backblazeb2.test","downloadUrl":"https://f999.backblazeb2.test","recommendedPartSize":100000000}"#;
+    const AUTHORIZATION: &str = r#"{"accountId":"a","authorizationToken":"t","apiInfo":{"storageApi":{"apiUrl":"https://api.backblazeb2.test","downloadUrl":"https://f999.backblazeb2.test","recommendedPartSize":100000000}}}"#;
 
     /// How long a test may run before it is taken to be deadlocked.
     const DEADLOCK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -409,7 +408,7 @@ mod tests {
     async fn upload_of_a_missing_file_is_not_found() {
         let mut mock = api_client::mock::MockService::new();
         mock.add(
-            "/b2api/v2/b2_list_buckets",
+            "/b2api/v4/b2_list_buckets",
             http::StatusCode::OK,
             http::HeaderMap::new(),
             br#"{"buckets":[{"bucketId":"b","bucketName":"b","bucketType":"allPrivate"}]}"#

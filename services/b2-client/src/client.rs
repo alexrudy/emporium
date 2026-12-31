@@ -89,7 +89,7 @@ impl B2Client {
     ) -> Self {
         let api_client = api_client::ApiClient::new_with_inner_service(
             authorization
-                .api_url
+                .api_url()
                 .to_string()
                 .parse()
                 .expect("Invalid API URL"),

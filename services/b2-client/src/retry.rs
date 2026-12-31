@@ -51,7 +51,7 @@ mod tests {
     const UPLOAD_URL: &str =
         r#"{"uploadUrl":"https://upload.backblaze.test/upload","authorizationToken":"t"}"#;
 
-    const AUTHORIZATION: &str = r#"{"accountId":"a","authorizationToken":"t","apiUrl":"https://api.backblazeb2.test","downloadUrl":"https://f999.backblazeb2.test","recommendedPartSize":100000000}"#;
+    const AUTHORIZATION: &str = r#"{"accountId":"a","authorizationToken":"t","apiInfo":{"storageApi":{"apiUrl":"https://api.backblazeb2.test","downloadUrl":"https://f999.backblazeb2.test","recommendedPartSize":100000000}}}"#;
 
     /// A client which answers requests with the given responses, in order.
     fn client(responses: &'static [(u16, &'static str)]) -> (B2Client, Arc<AtomicUsize>) {
