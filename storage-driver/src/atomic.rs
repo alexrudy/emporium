@@ -26,7 +26,8 @@ const MAX_SYMLINK_HOPS: usize = 40;
 /// Symbolic links in the destination are followed, so the file written is the one they name.
 /// The temporary file goes beside that file, unless a `temp_dir` is given. A new file gets the
 /// same mode as `File::create` would give it, and an existing file keeps its mode. The owner of
-/// the file and any hard links to it are not kept.
+/// the file and any hard links to it are not kept. A file which can't be opened for writing is an
+/// error, as it would be if it were written directly.
 ///
 /// If the destination exists but is not a regular file, such as a FIFO or a device, it is
 /// written directly, because renaming over it would replace it. A directory is an error.
@@ -82,6 +83,15 @@ impl AtomicFile {
                             Some(parent) if !parent.as_str().is_empty() => parent.to_owned(),
                             _ => Utf8PathBuf::from("."),
                         });
+                if existing.is_some() {
+                    // A rename only needs a writable directory, so check that the file itself
+                    // may be written. Otherwise a read-only file would be replaced.
+                    tokio::fs::OpenOptions::new()
+                        .write(true)
+                        .open(&target)
+                        .await
+                        .map_err(|e| io_error_to_storage("tokio::fs", e))?;
+                }
                 let mode = existing.map(|metadata| metadata.permissions());
 
                 tokio::fs::create_dir_all(&dir)

@@ -728,6 +728,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn read_only_file_is_not_replaced() {
+        let (_tmp, dir) = utf8_tempdir();
+        let local = dir.join("file");
+        std::fs::write(&local, b"old").unwrap();
+        std::fs::set_permissions(&local, std::fs::Permissions::from_mode(0o444)).unwrap();
+        if std::fs::OpenOptions::new().write(true).open(&local).is_ok() {
+            // Root can write to any file.
+            return;
+        }
+
+        let driver = MockDriver::new(Transfer::Complete(b"new"));
+        let err = driver
+            .download_file("bkt", Utf8Path::new("obj"), &local)
+            .await
+            .unwrap_err();
+
+        assert_eq!(err.kind(), StorageErrorKind::PermissionDenied);
+        assert_eq!(std::fs::read(&local).unwrap(), b"old");
+        assert_eq!(names(dir.as_std_path()), ["file"]);
+    }
+
+    #[tokio::test]
     async fn symlink_destination_is_written_through() {
         let (_tmp, dir) = utf8_tempdir();
         let target = dir.join("real.txt");
