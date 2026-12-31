@@ -2,15 +2,16 @@
 
 use http::Uri;
 use std::{fmt, fs::DirEntry, ops::Deref, os::unix::prelude::MetadataExt, path::Path, sync::Arc};
-use tokio::io::{self, AsyncWriteExt};
+use tokio::io;
 use tracing::Instrument;
 
+use crate::atomic::AtomicFile;
 use crate::error::{StorageError, StorageErrorKind};
 use camino::Utf8Path;
 use jiff::Timestamp;
 
 /// Helper to convert io::Error to StorageError with appropriate kind detection
-fn io_error_to_storage(engine: &'static str, err: io::Error) -> StorageError {
+pub(crate) fn io_error_to_storage(engine: &'static str, err: io::Error) -> StorageError {
     let kind = match err.kind() {
         io::ErrorKind::NotFound => StorageErrorKind::NotFound,
         io::ErrorKind::PermissionDenied => StorageErrorKind::PermissionDenied,
@@ -69,7 +70,12 @@ pub trait Driver: fmt::Debug {
         writer: &mut Writer<'_>,
     ) -> Result<(), StorageError>;
 
-    /// Donwload a file from storage, into a local file.
+    /// Download a file from storage, into a local file.
+    ///
+    /// The download is written to a temporary file beside `local`, which replaces `local` only
+    /// once the download has succeeded. If the download fails, or is cancelled part way, `local`
+    /// is left unchanged. This protects against failed transfers, not power loss. See
+    /// [`AtomicFile`].
     async fn download_file(
         &self,
         bucket: &str,
@@ -78,21 +84,9 @@ pub trait Driver: fmt::Debug {
     ) -> Result<(), StorageError> {
         tracing::trace!(%remote, %local, "Downloading to file: {local}");
 
-        if let Some(parent) = local.parent() {
-            tokio::fs::create_dir_all(parent)
-                .await
-                .map_err(|e| io_error_to_storage("tokio::fs", e))?;
-        }
-        let mut file = tokio::io::BufWriter::new(
-            tokio::fs::File::create(local)
-                .await
-                .map_err(|e| io_error_to_storage("tokio::fs", e))?,
-        );
-        self.download(bucket, remote, &mut file).await?;
-        file.shutdown()
-            .await
-            .map_err(|e| io_error_to_storage("tokio::fs", e))?;
-        Ok(())
+        let mut file = AtomicFile::create(local, None).await?;
+        self.download(bucket, remote, file.writer()).await?;
+        file.commit().await
     }
 
     /// Upload a file to storage, from a local file.
@@ -297,20 +291,21 @@ impl DriverUri<()> {
         Ok(())
     }
 
-    /// Donwload a file from storage, into a local file.
+    /// Download a file from storage, into a local file.
+    ///
+    /// As with `Driver::download_file`, `local` is replaced only once the copy has succeeded,
+    /// and is left unchanged if the copy fails.
     pub async fn download_file(&self, url: &Uri, local: &Utf8Path) -> Result<(), StorageError> {
         assert_eq!(url.scheme_str(), Some("file"));
         let path = url.path();
         let mut src = tokio::fs::File::open(path)
             .await
             .map_err(|e| io_error_to_storage("tokio::fs", e))?;
-        let mut dst = tokio::fs::File::create(local)
+        let mut dst = AtomicFile::create(local, None).await?;
+        tokio::io::copy(&mut src, dst.writer())
             .await
             .map_err(|e| io_error_to_storage("tokio::fs", e))?;
-        tokio::io::copy(&mut src, &mut dst)
-            .await
-            .map_err(|e| io_error_to_storage("tokio::fs", e))?;
-        Ok(())
+        dst.commit().await
     }
 
     /// Upload a file to storage, from a local file.
@@ -466,6 +461,399 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use camino::Utf8PathBuf;
+    use http::Uri;
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt, symlink};
+    use std::path::Path;
+    use std::sync::Arc;
+    use tokio::io::AsyncWriteExt;
+    use tokio::sync::Notify;
 
     static_assertions::assert_obj_safe!(Driver);
+
+    /// What the mock driver does when a download is requested.
+    #[derive(Debug, Clone, Copy)]
+    enum Transfer {
+        /// The object does not exist.
+        Missing,
+        /// Send these bytes, then fail.
+        FailAfter(&'static [u8]),
+        /// Send these bytes, then never finish.
+        HangAfter(&'static [u8]),
+        /// Send these bytes and finish.
+        Complete(&'static [u8]),
+    }
+
+    /// A driver which only implements downloads, as scripted by `transfer`.
+    #[derive(Debug)]
+    struct MockDriver {
+        transfer: Transfer,
+        /// Notified once a `HangAfter` transfer has written its bytes.
+        started: Arc<Notify>,
+    }
+
+    impl MockDriver {
+        fn new(transfer: Transfer) -> Self {
+            Self {
+                transfer,
+                started: Arc::new(Notify::new()),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Driver for MockDriver {
+        fn name(&self) -> &'static str {
+            "mock"
+        }
+
+        fn scheme(&self) -> &str {
+            "mock"
+        }
+
+        async fn delete(&self, _bucket: &str, _remote: &Utf8Path) -> Result<(), StorageError> {
+            unimplemented!("not used by these tests")
+        }
+
+        async fn metadata(
+            &self,
+            _bucket: &str,
+            _remote: &Utf8Path,
+        ) -> Result<Metadata, StorageError> {
+            unimplemented!("not used by these tests")
+        }
+
+        async fn upload(
+            &self,
+            _bucket: &str,
+            _remote: &Utf8Path,
+            _reader: &mut Reader<'_>,
+        ) -> Result<(), StorageError> {
+            unimplemented!("not used by these tests")
+        }
+
+        async fn download(
+            &self,
+            _bucket: &str,
+            _remote: &Utf8Path,
+            writer: &mut Writer<'_>,
+        ) -> Result<(), StorageError> {
+            match self.transfer {
+                Transfer::Missing => Err(StorageError::new(
+                    "mock",
+                    StorageErrorKind::NotFound,
+                    std::io::Error::new(std::io::ErrorKind::NotFound, "no such object"),
+                )),
+                Transfer::FailAfter(bytes) => {
+                    writer.write_all(bytes).await.unwrap();
+                    Err(StorageError::new(
+                        "mock",
+                        StorageErrorKind::Io,
+                        std::io::Error::other("connection reset"),
+                    ))
+                }
+                Transfer::HangAfter(bytes) => {
+                    writer.write_all(bytes).await.unwrap();
+                    writer.flush().await.unwrap();
+                    self.started.notify_one();
+                    std::future::pending().await
+                }
+                Transfer::Complete(bytes) => {
+                    writer.write_all(bytes).await.unwrap();
+                    Ok(())
+                }
+            }
+        }
+
+        async fn list(
+            &self,
+            _bucket: &str,
+            _prefix: Option<&Utf8Path>,
+        ) -> Result<Vec<String>, StorageError> {
+            unimplemented!("not used by these tests")
+        }
+    }
+
+    fn utf8_tempdir() -> (tempfile::TempDir, Utf8PathBuf) {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).unwrap();
+        (tmp, path)
+    }
+
+    /// The sorted names of the entries directly inside `dir`.
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn file_uri(path: &Utf8Path) -> Uri {
+        format!("file://localhost{path}").parse().unwrap()
+    }
+
+    #[tokio::test]
+    async fn missing_object_keeps_existing_file() {
+        let (_tmp, dir) = utf8_tempdir();
+        let local = dir.join("precious");
+        std::fs::write(&local, b"precious").unwrap();
+
+        let driver = MockDriver::new(Transfer::Missing);
+        let err = driver
+            .download_file("bkt", Utf8Path::new("obj"), &local)
+            .await
+            .unwrap_err();
+
+        assert_eq!(err.kind(), StorageErrorKind::NotFound);
+        assert_eq!(std::fs::read(&local).unwrap(), b"precious");
+        assert_eq!(names(dir.as_std_path()), ["precious"]);
+    }
+
+    #[tokio::test]
+    async fn failed_transfer_keeps_existing_file() {
+        let (_tmp, dir) = utf8_tempdir();
+        let local = dir.join("precious");
+        std::fs::write(&local, b"precious").unwrap();
+
+        let driver = MockDriver::new(Transfer::FailAfter(b"partial"));
+        driver
+            .download_file("bkt", Utf8Path::new("obj"), &local)
+            .await
+            .unwrap_err();
+
+        assert_eq!(std::fs::read(&local).unwrap(), b"precious");
+        assert_eq!(names(dir.as_std_path()), ["precious"]);
+    }
+
+    #[tokio::test]
+    async fn failed_transfer_creates_no_file() {
+        let (_tmp, dir) = utf8_tempdir();
+        let local = dir.join("new.txt");
+
+        let driver = MockDriver::new(Transfer::FailAfter(b"partial"));
+        driver
+            .download_file("bkt", Utf8Path::new("obj"), &local)
+            .await
+            .unwrap_err();
+
+        assert!(!local.exists());
+        assert!(names(dir.as_std_path()).is_empty());
+    }
+
+    #[tokio::test]
+    async fn complete_transfer_replaces_contents() {
+        let (_tmp, dir) = utf8_tempdir();
+        let local = dir.join("file");
+        std::fs::write(&local, b"old contents, longer than the new ones").unwrap();
+
+        let driver = MockDriver::new(Transfer::Complete(b"new"));
+        driver
+            .download_file("bkt", Utf8Path::new("obj"), &local)
+            .await
+            .unwrap();
+
+        assert_eq!(std::fs::read(&local).unwrap(), b"new");
+        assert_eq!(names(dir.as_std_path()), ["file"]);
+    }
+
+    #[tokio::test]
+    async fn dropped_download_keeps_existing_file_and_leaves_no_temp_file() {
+        let (_tmp, dir) = utf8_tempdir();
+        let local = dir.join("precious");
+        std::fs::write(&local, b"precious").unwrap();
+
+        let driver = MockDriver::new(Transfer::HangAfter(b"partial"));
+        let started = driver.started.clone();
+        tokio::select! {
+            result = driver.download_file("bkt", Utf8Path::new("obj"), &local) => {
+                panic!("download finished unexpectedly: {result:?}");
+            }
+            () = started.notified() => {}
+        }
+
+        assert_eq!(std::fs::read(&local).unwrap(), b"precious");
+        assert_eq!(names(dir.as_std_path()), ["precious"]);
+    }
+
+    #[tokio::test]
+    async fn missing_parent_directories_are_created() {
+        let (_tmp, dir) = utf8_tempdir();
+        let local = dir.join("a/b/file.txt");
+
+        let driver = MockDriver::new(Transfer::Complete(b"hello"));
+        driver
+            .download_file("bkt", Utf8Path::new("obj"), &local)
+            .await
+            .unwrap();
+
+        assert_eq!(std::fs::read(&local).unwrap(), b"hello");
+    }
+
+    #[tokio::test]
+    async fn new_file_mode_matches_file_create() {
+        let (_tmp, dir) = utf8_tempdir();
+        let reference = dir.join("reference");
+        std::fs::File::create(&reference).unwrap();
+        let local = dir.join("downloaded");
+
+        let driver = MockDriver::new(Transfer::Complete(b"hello"));
+        driver
+            .download_file("bkt", Utf8Path::new("obj"), &local)
+            .await
+            .unwrap();
+
+        let expected = std::fs::metadata(&reference).unwrap().permissions().mode() & 0o777;
+        let actual = std::fs::metadata(&local).unwrap().permissions().mode() & 0o777;
+        assert_eq!(actual, expected);
+    }
+
+    #[tokio::test]
+    async fn existing_file_mode_is_kept() {
+        let (_tmp, dir) = utf8_tempdir();
+        let local = dir.join("file");
+        std::fs::write(&local, b"old").unwrap();
+        std::fs::set_permissions(&local, std::fs::Permissions::from_mode(0o640)).unwrap();
+
+        let driver = MockDriver::new(Transfer::Complete(b"new"));
+        driver
+            .download_file("bkt", Utf8Path::new("obj"), &local)
+            .await
+            .unwrap();
+
+        assert_eq!(std::fs::read(&local).unwrap(), b"new");
+        let mode = std::fs::metadata(&local).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o640);
+    }
+
+    #[tokio::test]
+    async fn symlink_destination_is_written_through() {
+        let (_tmp, dir) = utf8_tempdir();
+        let target = dir.join("real.txt");
+        std::fs::write(&target, b"old").unwrap();
+        let link = dir.join("link.txt");
+        symlink("real.txt", &link).unwrap();
+
+        let driver = MockDriver::new(Transfer::Complete(b"new"));
+        driver
+            .download_file("bkt", Utf8Path::new("obj"), &link)
+            .await
+            .unwrap();
+
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        assert_eq!(names(dir.as_std_path()), ["link.txt", "real.txt"]);
+    }
+
+    #[tokio::test]
+    async fn directory_destination_is_an_error() {
+        let (_tmp, dir) = utf8_tempdir();
+        let local = dir.join("sub");
+        std::fs::create_dir(&local).unwrap();
+
+        let driver = MockDriver::new(Transfer::Complete(b"new"));
+        driver
+            .download_file("bkt", Utf8Path::new("obj"), &local)
+            .await
+            .unwrap_err();
+
+        assert!(local.is_dir());
+        assert!(names(dir.as_std_path()) == ["sub"]);
+    }
+
+    #[tokio::test]
+    async fn fifo_destination_is_written_directly() {
+        let (_tmp, dir) = utf8_tempdir();
+        let fifo = dir.join("pipe");
+        let status = std::process::Command::new("mkfifo")
+            .arg(fifo.as_std_path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let reader_path = fifo.clone();
+        let reader = std::thread::spawn(move || std::fs::read(reader_path).unwrap());
+
+        let driver = MockDriver::new(Transfer::Complete(b"data"));
+        driver
+            .download_file("bkt", Utf8Path::new("obj"), &fifo)
+            .await
+            .unwrap();
+
+        assert_eq!(reader.join().unwrap(), b"data");
+        assert!(
+            std::fs::symlink_metadata(&fifo)
+                .unwrap()
+                .file_type()
+                .is_fifo()
+        );
+        assert_eq!(names(dir.as_std_path()), ["pipe"]);
+    }
+
+    #[tokio::test]
+    async fn file_driver_missing_source_keeps_existing_file() {
+        let (_tmp, dir) = utf8_tempdir();
+        let local = dir.join("precious");
+        std::fs::write(&local, b"precious").unwrap();
+        let source = dir.join("missing-source");
+
+        DriverUri::file()
+            .download_file(&file_uri(&source), &local)
+            .await
+            .unwrap_err();
+
+        assert_eq!(std::fs::read(&local).unwrap(), b"precious");
+        assert_eq!(names(dir.as_std_path()), ["precious"]);
+    }
+
+    #[tokio::test]
+    async fn file_driver_failed_copy_keeps_existing_file() {
+        let (_tmp, dir) = utf8_tempdir();
+        let local = dir.join("precious");
+        std::fs::write(&local, b"precious").unwrap();
+        // A directory opens for reading on Unix, but reading it fails part way through.
+        let source = dir.join("source-dir");
+        std::fs::create_dir(&source).unwrap();
+
+        DriverUri::file()
+            .download_file(&file_uri(&source), &local)
+            .await
+            .unwrap_err();
+
+        assert_eq!(std::fs::read(&local).unwrap(), b"precious");
+        assert_eq!(names(dir.as_std_path()), ["precious", "source-dir"]);
+    }
+
+    #[tokio::test]
+    async fn file_driver_success_replaces_contents() {
+        let (_tmp, dir) = utf8_tempdir();
+        let source = dir.join("source");
+        std::fs::write(&source, b"new contents").unwrap();
+        let local = dir.join("local");
+        std::fs::write(&local, b"old").unwrap();
+
+        DriverUri::file()
+            .download_file(&file_uri(&source), &local)
+            .await
+            .unwrap();
+
+        assert_eq!(std::fs::read(&local).unwrap(), b"new contents");
+        assert_eq!(names(dir.as_std_path()), ["local", "source"]);
+    }
+
+    #[tokio::test]
+    async fn file_driver_creates_missing_parent_directories() {
+        let (_tmp, dir) = utf8_tempdir();
+        let source = dir.join("source");
+        std::fs::write(&source, b"hello").unwrap();
+        let local = dir.join("a/b/local");
+
+        DriverUri::file()
+            .download_file(&file_uri(&source), &local)
+            .await
+            .unwrap();
+
+        assert_eq!(std::fs::read(&local).unwrap(), b"hello");
+    }
 }
