@@ -106,6 +106,12 @@ impl B2MultiClient {
         self.timeout.set(timeout);
     }
 
+    /// Hide a file in a bucket. See [`B2Client::hide_file`].
+    pub async fn hide_file(&self, bucket: &str, remote: &Utf8Path) -> Result<(), StorageError> {
+        let client = self.get_bucket_client(bucket).await?;
+        client.hide_file(bucket, remote).await
+    }
+
     /// Get a client for a given bucket.
     async fn get_bucket_client(&self, bucket: &str) -> Result<B2Client, AuthenticationError> {
         let mut client = self.cached_bucket_client(bucket).await?;
