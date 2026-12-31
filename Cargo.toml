@@ -2,7 +2,6 @@
 resolver = "2"
 members = [
     "api-client",
-    "bookshelf",
     "echocache", "formdata",
     "secret",
     "services/b2-client",
@@ -87,7 +86,6 @@ zeroize = "1"
 
 # Workspace crates
 api-client = { path = "api-client" }
-bookshelf = { path = "bookshelf" }
 echocache = { path = "echocache" }
 formdata = { path = "formdata" }
 secret = { path = "secret" }
