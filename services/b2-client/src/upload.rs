@@ -312,11 +312,11 @@ impl B2Client {
             file_id: info.id().clone(),
         };
 
-        let resp = self
-            .execute(self.authorization().post("b2_cancel_large_file", &body))
+        // The response only identifies the file. It isn't a whole `FileInfo`.
+        self.execute(self.authorization().post("b2_cancel_large_file", &body))
+            .await?
+            .handle_errors()
             .await?;
-
-        let info: FileInfo = resp.deserialize().await?;
         tracing::debug!(file=?info.id(), "cancelled large file upload");
 
         Ok(())
@@ -597,8 +597,8 @@ mod tests {
                             r#"{"status":400,"code":"bad_request","message":"bad part"}"#,
                         )
                     }
-                    "/b2api/v2/b2_get_upload_part_url" => (200, UPLOAD_URL),
-                    "/b2api/v2/b2_cancel_large_file" => {
+                    "/b2api/v4/b2_get_upload_part_url" => (200, UPLOAD_URL),
+                    "/b2api/v4/b2_cancel_large_file" => {
                         seen.lock().unwrap().push("cancelled".into());
                         (200, FILE)
                     }
@@ -614,7 +614,7 @@ mod tests {
         });
 
         let mut authorization = B2Authorization::test();
-        authorization.recommended_part_size = 4;
+        authorization.api_info.storage_api.recommended_part_size = 4;
         let client = B2Client::from_client_and_authorization(
             SharedService::new(service),
             authorization,
@@ -630,6 +630,28 @@ mod tests {
         assert_eq!(*events.lock().unwrap(), ["part 1 stopped", "cancelled"]);
     }
 
+    #[tokio::test]
+    async fn cancelling_accepts_the_documented_response() {
+        let mut mock = api_client::mock::MockService::new();
+        mock.add(
+            "/b2api/v4/b2_cancel_large_file",
+            http::StatusCode::OK,
+            http::HeaderMap::new(),
+            br#"{"accountId":"a","bucketId":"b","fileId":"f","fileName":"file"}"#.to_vec(),
+        );
+        let client = B2Client::from_client_and_authorization(
+            SharedService::new(mock),
+            B2Authorization::test(),
+            B2ApplicationKey::test(),
+        );
+        let info: FileInfo = serde_json::from_str(
+            r#"{"accountId":"a","action":"start","bucketId":"b","contentLength":0,"contentType":"b2/x-auto","fileId":"f","fileName":"file","uploadTimestamp":1}"#,
+        )
+        .unwrap();
+
+        client.b2_cancel_large_file(&info).await.unwrap();
+    }
+
     /// Upload `data` with 4 byte parts and the given threshold, expiring the authorization token on the
     /// first request to each of the `expire` paths.
     ///
@@ -640,7 +662,7 @@ mod tests {
         threshold: usize,
         expire: &[&'static str],
     ) -> (Vec<String>, Option<serde_json::Value>) {
-        const AUTHORIZATION: &str = r#"{"accountId":"a","authorizationToken":"t","apiUrl":"https://api.backblazeb2.test","downloadUrl":"https://f999.backblazeb2.test","recommendedPartSize":4}"#;
+        const AUTHORIZATION: &str = r#"{"accountId":"a","authorizationToken":"t","apiInfo":{"storageApi":{"apiUrl":"https://api.backblazeb2.test","downloadUrl":"https://f999.backblazeb2.test","recommendedPartSize":4}}}"#;
         const FILE: &str = r#"{"accountId":"a","action":"start","bucketId":"b","contentLength":0,"contentType":"b2/x-auto","fileId":"f","fileName":"file","uploadTimestamp":1}"#;
 
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -704,7 +726,7 @@ mod tests {
         });
 
         let mut authorization = B2Authorization::test();
-        authorization.recommended_part_size = 4;
+        authorization.api_info.storage_api.recommended_part_size = 4;
         let client = B2Client::from_client_and_authorization(
             SharedService::new(service),
             authorization,

@@ -382,7 +382,7 @@ mod tests {
 
     use super::*;
 
-    const AUTHORIZATION: &str = r#"{"accountId":"b2_account_id","authorizationToken":"b2_authorization_token","apiUrl":"https://api.backblazeb2.test","downloadUrl":"https://f999.backblazeb2.test","recommendedPartSize":100000000}"#;
+    const AUTHORIZATION: &str = r#"{"accountId":"b2_account_id","authorizationToken":"b2_authorization_token","apiInfo":{"storageApi":{"apiUrl":"https://api.backblazeb2.test","downloadUrl":"https://f999.backblazeb2.test","recommendedPartSize":100000000}}}"#;
 
     /// A version in the mock bucket. Folders have no ID.
     #[derive(Debug, Clone)]

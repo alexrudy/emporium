@@ -16,7 +16,12 @@ use tower::retry::Retry;
 use crate::errors::{B2Error, B2ResponseExt as _};
 use crate::{B2Client, B2RequestError};
 
-const B2_APPLICATION_URL: &str = "https://api.backblazeb2.com/b2api/v2/b2_authorize_account";
+/// The host used to authorize. The response says which hosts to use after that.
+const B2_AUTHORIZATION_HOST: &str = "https://api.backblazeb2.com";
+
+/// The version of the B2 native API used for every call.
+const B2_API_VERSION: &str = "v4";
+
 const B2_KEY_ID_ENV: &str = "B2_KEY_ID";
 const B2_KEY_ENV: &str = "B2_KEY";
 
@@ -152,13 +157,31 @@ impl B2ApplicationKey {
     }
 }
 
+/// Build the URL of a B2 API call on a host.
+pub(crate) fn b2_api_url(host: &Uri, name: &str) -> Uri {
+    host.clone().join(format!("b2api/{B2_API_VERSION}/{name}"))
+}
+
 /// Represents the authorization response from the B2 API.
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct B2Authorization {
     pub(crate) account_id: Secret,
     pub(crate) authorization_token: Secret,
+    pub(crate) api_info: ApiInfo,
+}
 
+/// The parts of the authorization response which are specific to one of B2's APIs.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ApiInfo {
+    pub(crate) storage_api: StorageApi,
+}
+
+/// Where and how to use the storage API.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct StorageApi {
     #[serde(with = "api_client::uri::serde")]
     pub(crate) api_url: Uri,
     #[serde(with = "api_client::uri::serde")]
@@ -171,8 +194,8 @@ impl fmt::Debug for B2Authorization {
         f.debug_struct("B2Authorization")
             .field("account_id", &self.account_id)
             .field("authorization_token", &self.authorization_token)
-            .field("api_url", &self.api_url.clone().to_string())
-            .field("download_url", &self.download_url.clone().to_string())
+            .field("api_url", &self.api_url().to_string())
+            .field("download_url", &self.download_url().to_string())
             .finish()
     }
 }
@@ -183,14 +206,26 @@ impl B2Authorization {
         B2Authorization {
             account_id: Secret::from("b2_account_id"),
             authorization_token: Secret::from("b2_authorization_token"),
-            api_url: "https://api.backblazeb2.test".parse().unwrap(),
-            download_url: "https://f999.backblazeb2.test".parse().unwrap(),
-            recommended_part_size: 1024 * 1024 * 100, // 100MB
+            api_info: ApiInfo {
+                storage_api: StorageApi {
+                    api_url: "https://api.backblazeb2.test".parse().unwrap(),
+                    download_url: "https://f999.backblazeb2.test".parse().unwrap(),
+                    recommended_part_size: 1024 * 1024 * 100, // 100MB
+                },
+            },
         }
     }
 
+    pub(crate) fn api_url(&self) -> &Uri {
+        &self.api_info.storage_api.api_url
+    }
+
+    pub(crate) fn download_url(&self) -> &Uri {
+        &self.api_info.storage_api.download_url
+    }
+
     fn endpoint(&self, name: &str) -> Uri {
-        self.api_url.clone().join(format!("b2api/v2/{name}"))
+        b2_api_url(self.api_url(), name)
     }
 
     fn authorize(&self, req: &mut Request<Body>) {
@@ -209,7 +244,7 @@ impl B2Authorization {
     }
 
     pub(crate) fn recommended_part_size(&self) -> usize {
-        self.recommended_part_size as usize
+        self.api_info.storage_api.recommended_part_size as usize
     }
 
     #[allow(dead_code)]
@@ -307,7 +342,10 @@ impl B2ApplicationKey {
 
         let request = http::Request::builder()
             .method(Method::GET)
-            .uri(B2_APPLICATION_URL)
+            .uri(b2_api_url(
+                &Uri::from_static(B2_AUTHORIZATION_HOST),
+                "b2_authorize_account",
+            ))
             .basic_auth(self.key_id.revealed(), Some(self.key.revealed()))
             .body(Body::empty())
             .unwrap();
@@ -332,5 +370,58 @@ impl B2ApplicationKey {
     pub async fn client(self) -> Result<B2Client, AuthenticationError> {
         let client = self.client_inner().await?;
         Ok(client)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hyperdriver::service::SharedService;
+    use serde_json::json;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn authorizes_a_key_for_one_bucket() {
+        let mut mock = api_client::mock::MockService::new();
+        mock.add(
+            "/b2api/v4/b2_authorize_account",
+            StatusCode::OK,
+            http::HeaderMap::new(),
+            serde_json::to_vec(&json!({
+                "accountId": "account",
+                "applicationKeyExpirationTimestamp": null,
+                "authorizationToken": "token",
+                "apiInfo": {
+                    "storageApi": {
+                        "absoluteMinimumPartSize": 5_000_000,
+                        "allowed": {
+                            "buckets": [{ "id": "bucket-id", "name": "bucket" }],
+                            "capabilities": ["listFiles", "readFiles"],
+                            "namePrefix": null
+                        },
+                        "apiUrl": "https://api001.backblazeb2.test",
+                        "downloadUrl": "https://f001.backblazeb2.test",
+                        "recommendedPartSize": 100_000_000,
+                        "s3ApiUrl": "https://s3.us-west-001.backblazeb2.test"
+                    }
+                }
+            }))
+            .unwrap(),
+        );
+
+        let auth = B2ApplicationKey::test()
+            .fetch_authorization(&mut SharedService::new(mock))
+            .await
+            .unwrap();
+
+        assert_eq!(auth.account_id.revealed(), "account");
+        assert_eq!(auth.authorization_token.revealed(), "token");
+        assert_eq!(auth.api_url(), "https://api001.backblazeb2.test/");
+        assert_eq!(auth.download_url(), "https://f001.backblazeb2.test/");
+        assert_eq!(auth.recommended_part_size(), 100_000_000);
+        assert_eq!(
+            auth.endpoint("b2_list_buckets"),
+            "https://api001.backblazeb2.test/b2api/v4/b2_list_buckets"
+        );
     }
 }
