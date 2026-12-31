@@ -444,12 +444,12 @@ impl GithubClient {
 
     /// Build a GET request against a Github endpoint.
     pub fn get(&self, endpoint: &str) -> api_client::RequestBuilder {
-        self.client.get(endpoint).version(http::Version::HTTP_2)
+        self.client.get(endpoint)
     }
 
     /// Build a POST request against a Github endpoint.
     pub fn post(&self, endpoint: &str) -> api_client::RequestBuilder {
-        self.client.post(endpoint).version(http::Version::HTTP_2)
+        self.client.post(endpoint)
     }
 
     /// Check if the authentication token is expired.
@@ -545,7 +545,6 @@ impl GithubApp {
     /// List all installations for this app
     pub async fn installations(&self) -> Result<Vec<crate::models::Installation>, Error> {
         let req = http::Request::get(GITHUB_LIST_INSTALLATIONS)
-            .version(http::Version::HTTP_2)
             .bearer_auth(self.authentication_token(None)?.revealed())
             .body(Body::empty())
             .unwrap();
@@ -572,7 +571,6 @@ impl GithubApp {
         let req = http::Request::post(format!(
             "https://api.github.com/app/installations/{installation_id}/access_tokens"
         ))
-        .version(http::Version::HTTP_2)
         .bearer_auth(self.authentication_token(None)?.revealed())
         .body(Body::empty())
         .unwrap();
@@ -604,7 +602,6 @@ impl GithubApp {
         let req = http::Request::get(format!(
             "https://api.github.com/repos/{user}/{repository}/installation"
         ))
-        .version(http::Version::HTTP_2)
         .bearer_auth(self.authentication_token(None)?.revealed())
         .body(Body::empty())
         .unwrap();
