@@ -9,8 +9,7 @@ use std::time::Duration;
 
 use api_client::timeout::{SharedDuration, SharedTimeoutLayer};
 use camino::Utf8Path;
-use dashmap::DashMap;
-use dashmap::mapref::entry::Entry;
+use tokio::sync::OnceCell;
 use tower::Layer as _;
 
 use hyperdriver::Body;
@@ -28,11 +27,15 @@ use super::B2_DEFAULT_TIMEOUT;
 use super::B2_STORAGE_NAME;
 use super::B2_STORAGE_SCHEME;
 
-/// Implements a client-per-bucket caching scheme.
-#[derive(Debug, Clone)]
-enum B2BucketStatus {
-    Authorized(B2Client),
-    Key(B2ApplicationKey),
+/// A bucket's key, and the client it is authorized with, once that has happened.
+///
+/// The client is authorized the first time the bucket is used, then kept. The
+/// `OnceCell` lets concurrent first uses wait for that one authorization without
+/// blocking the thread, and tries again if it fails or its caller is dropped.
+#[derive(Debug)]
+struct BucketEntry {
+    key: B2ApplicationKey,
+    client: OnceCell<B2Client>,
 }
 
 /// Configuration for a multi-client which uses a separate key per bucket.
@@ -63,7 +66,8 @@ impl B2MultiConfig {
 #[derive(Debug, Clone)]
 pub struct B2MultiClient {
     client: hyperdriver::client::SharedClientService<Body, Body>,
-    buckets: Arc<DashMap<Box<str>, B2BucketStatus>>,
+    /// The set of buckets is fixed when the client is built, so the map never changes.
+    buckets: Arc<HashMap<Box<str>, BucketEntry>>,
     timeout: SharedDuration,
     uploads: UploadSettings,
 }
@@ -84,7 +88,13 @@ impl B2MultiClient {
             buckets: Arc::new(
                 buckets
                     .into_iter()
-                    .map(|(b, k)| (b, B2BucketStatus::Key(k)))
+                    .map(|(bucket, key)| {
+                        let entry = BucketEntry {
+                            key,
+                            client: OnceCell::new(),
+                        };
+                        (bucket, entry)
+                    })
                     .collect(),
             ),
             timeout: SharedDuration::new(B2_DEFAULT_TIMEOUT),
@@ -123,26 +133,26 @@ impl B2MultiClient {
     }
 
     async fn cached_bucket_client(&self, bucket: &str) -> Result<B2Client, AuthenticationError> {
-        let bucket: Box<str> = bucket.into();
-        match &mut self.buckets.entry(bucket.clone()) {
-            Entry::Occupied(entry) => match entry.get() {
-                B2BucketStatus::Authorized(client) => Ok(client.clone()),
-                B2BucketStatus::Key(key) => {
-                    let client = B2Client::from_client_and_authorization(
-                        self.client.clone(),
-                        key.fetch_authorization(&mut self.authorizing_client())
-                            .await?,
-                        key.clone(),
-                    );
+        let Some(entry) = self.buckets.get(bucket) else {
+            return Err(AuthenticationErrorKind::UnauthorizedBucket(bucket.into()).into());
+        };
 
-                    *entry.get_mut() = B2BucketStatus::Authorized(client.clone());
-                    Ok(client)
-                }
-            },
-            Entry::Vacant(_) => {
-                Err(AuthenticationErrorKind::UnauthorizedBucket(bucket.clone()).into())
-            }
-        }
+        let client = entry
+            .client
+            .get_or_try_init(|| async {
+                let authorization = entry
+                    .key
+                    .fetch_authorization(&mut self.authorizing_client())
+                    .await?;
+                Ok::<_, AuthenticationError>(B2Client::from_client_and_authorization(
+                    self.client.clone(),
+                    authorization,
+                    entry.key.clone(),
+                ))
+            })
+            .await?;
+
+        Ok(client.clone())
     }
 }
 
@@ -198,11 +208,196 @@ impl Driver for B2MultiClient {
 
 #[cfg(test)]
 mod tests {
+    use std::future::Future;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc::RecvTimeoutError;
+
     use storage_driver::StorageErrorKind;
 
     use crate::application::B2Authorization;
 
     use super::*;
+
+    const AUTHORIZATION: &str = r#"{"accountId":"a","authorizationToken":"t","apiUrl":"https://api.backblazeb2.test","downloadUrl":"https://f999.backblazeb2.test","recommendedPartSize":100000000}"#;
+
+    /// How long a test may run before it is taken to be deadlocked.
+    const DEADLOCK_TIMEOUT: Duration = Duration::from_secs(5);
+
+    /// A transport which answers authorization requests, and counts them.
+    ///
+    /// Each request waits `delay` before it is answered, so that concurrent callers
+    /// overlap. The first `failures` requests get a 400, which is not retried.
+    fn authorizing_transport(
+        delay: Duration,
+        failures: usize,
+    ) -> (
+        hyperdriver::client::SharedClientService<Body, Body>,
+        Arc<AtomicUsize>,
+    ) {
+        let requests = Arc::new(AtomicUsize::new(0));
+        let counter = requests.clone();
+        let service = tower::service_fn(move |_req: http::Request<Body>| {
+            let n = counter.fetch_add(1, Ordering::SeqCst);
+            async move {
+                tokio::time::sleep(delay).await;
+                let response = if n < failures {
+                    http::Response::builder()
+                        .status(400)
+                        .body(Body::from(bytes::Bytes::from_static(b"bad")))
+                        .unwrap()
+                } else {
+                    http::Response::new(Body::from(bytes::Bytes::from_static(
+                        AUTHORIZATION.as_bytes(),
+                    )))
+                };
+                Ok::<_, hyperdriver::client::Error>(response)
+            }
+        });
+        (hyperdriver::service::SharedService::new(service), requests)
+    }
+
+    /// A multi-client for `buckets`, which sends its requests through `transport`.
+    fn multi_client(
+        buckets: &[&str],
+        transport: hyperdriver::client::SharedClientService<Body, Body>,
+    ) -> B2MultiClient {
+        let keys: HashMap<Box<str>, B2ApplicationKey> = buckets
+            .iter()
+            .map(|bucket| ((*bucket).into(), B2ApplicationKey::test()))
+            .collect();
+        let mut multi = B2MultiClient::new(keys);
+        multi.client = transport;
+        multi
+    }
+
+    /// A multi-client whose only bucket is already authorized with `client`.
+    fn authorized_multi(bucket: &str, client: B2Client) -> B2MultiClient {
+        let bucket: Box<str> = bucket.into();
+        let entry = BucketEntry {
+            key: B2ApplicationKey::test(),
+            client: OnceCell::new_with(Some(client)),
+        };
+        let mut multi = B2MultiClient::new(HashMap::new());
+        multi.buckets = Arc::new(HashMap::from([(bucket, entry)]));
+        multi
+    }
+
+    /// Run `test` on a current-thread runtime, on a thread of its own.
+    ///
+    /// A deadlock in `test` blocks the runtime's thread, which also stops tokio's
+    /// timers, so the test would never return. Waiting from another thread turns that
+    /// into a failure after `DEADLOCK_TIMEOUT`.
+    fn run_on_current_thread<F, Fut>(test: F)
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: Future<Output = ()>,
+    {
+        let (done, finished) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(test());
+            drop(done);
+        });
+
+        match finished.recv_timeout(DEADLOCK_TIMEOUT) {
+            Err(RecvTimeoutError::Timeout) => panic!(
+                "the test did not finish within {DEADLOCK_TIMEOUT:?}, so it is probably deadlocked"
+            ),
+            // Disconnected means the test finished, or panicked. Its panic is
+            // resumed below.
+            Ok(()) | Err(RecvTimeoutError::Disconnected) => {}
+        }
+        if let Err(panic) = thread.join() {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
+    #[test]
+    fn concurrent_first_uses_of_one_bucket_authorize_once() {
+        run_on_current_thread(|| async {
+            let (transport, requests) = authorizing_transport(Duration::from_millis(50), 0);
+            let multi = multi_client(&["b"], transport);
+
+            let (first, second) =
+                tokio::join!(multi.get_bucket_client("b"), multi.get_bucket_client("b"),);
+
+            first.unwrap();
+            second.unwrap();
+            assert_eq!(requests.load(Ordering::SeqCst), 1);
+        });
+    }
+
+    #[test]
+    fn concurrent_first_uses_of_several_buckets_authorize_each_once() {
+        run_on_current_thread(|| async {
+            let (transport, requests) = authorizing_transport(Duration::from_millis(50), 0);
+            let multi = multi_client(&["a", "b", "c"], transport);
+
+            let results = futures::future::join_all(
+                ["a", "b", "c", "a", "b", "c"].map(|bucket| multi.get_bucket_client(bucket)),
+            )
+            .await;
+
+            for result in results {
+                result.unwrap();
+            }
+            assert_eq!(requests.load(Ordering::SeqCst), 3);
+        });
+    }
+
+    #[tokio::test]
+    async fn failed_authorization_is_returned_and_tried_again() {
+        let (transport, requests) = authorizing_transport(Duration::ZERO, 1);
+        let multi = multi_client(&["b"], transport);
+
+        multi.get_bucket_client("b").await.unwrap_err();
+        multi.get_bucket_client("b").await.unwrap();
+
+        assert_eq!(requests.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dropping_the_first_caller_does_not_break_the_second() {
+        let (transport, requests) = authorizing_transport(Duration::from_millis(50), 0);
+        let multi = multi_client(&["b"], transport);
+
+        // Dropped part way through its authorization.
+        let first =
+            tokio::time::timeout(Duration::from_millis(10), multi.get_bucket_client("b")).await;
+        assert!(first.is_err());
+
+        multi.get_bucket_client("b").await.unwrap();
+        assert_eq!(requests.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn unknown_bucket_is_an_error() {
+        let (transport, requests) = authorizing_transport(Duration::ZERO, 0);
+        let multi = multi_client(&["b"], transport);
+
+        let error = multi.get_bucket_client("other").await.unwrap_err();
+
+        assert!(matches!(
+            error.kind,
+            AuthenticationErrorKind::UnauthorizedBucket(ref bucket) if &**bucket == "other"
+        ));
+        assert_eq!(requests.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn clones_share_the_authorization() {
+        let (transport, requests) = authorizing_transport(Duration::ZERO, 0);
+        let multi = multi_client(&["b"], transport);
+        let clone = multi.clone();
+
+        multi.get_bucket_client("b").await.unwrap();
+        clone.get_bucket_client("b").await.unwrap();
+
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+    }
 
     #[tokio::test]
     async fn upload_of_a_missing_file_is_not_found() {
@@ -219,10 +414,7 @@ mod tests {
             B2Authorization::test(),
             B2ApplicationKey::test(),
         );
-        let multi = B2MultiClient::new(HashMap::new());
-        multi
-            .buckets
-            .insert("b".into(), B2BucketStatus::Authorized(client));
+        let multi = authorized_multi("b", client);
 
         let error = multi
             .upload_file("b", "file".into(), "/does/not/exist".into())
@@ -243,10 +435,7 @@ mod tests {
             B2Authorization::test(),
             B2ApplicationKey::test(),
         );
-        let multi = B2MultiClient::new(HashMap::new());
-        multi
-            .buckets
-            .insert("b".into(), B2BucketStatus::Authorized(client));
+        let multi = authorized_multi("b", client);
 
         // Longer than the five second response.
         multi.set_timeout(Duration::from_secs(10));
