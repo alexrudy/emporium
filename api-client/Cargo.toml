@@ -33,6 +33,7 @@ tls-aws-lc = ["hyperdriver/tls-aws-lc"]
 
 [dev-dependencies]
 hyperdriver = { workspace = true, features = ["tls-ring"] }
+tokio = { workspace = true, features = ["full", "test-util"] }
 
 [lints]
 workspace = true
