@@ -1,11 +1,21 @@
 use api_client::response::{Response, ResponseExt as _};
 use api_client::uri::UriExtension as _;
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::Utf8Path;
 use http::{StatusCode, header};
 use hyperdriver::Body;
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 
 use crate::{B2Client, B2RequestError, errors::B2ResponseExt};
 const B2_FILE_URL_BASE: &str = "file";
+
+/// Bytes which stay as they are in a path segment of a download URL: the RFC 3986
+/// unreserved characters. Everything else is percent-encoded, including `?`, `#`
+/// and `%`, so that they are not read as URL syntax.
+const B2_PATH_SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
 
 impl B2Client {
     #[tracing::instrument(level = "trace", skip(self))]
@@ -78,17 +88,28 @@ impl B2Client {
             .unwrap()
     }
 
+    /// The URL to download a file by name.
+    ///
+    /// The bucket and the name are percent-encoded, one `/`-separated segment at a
+    /// time, so that the name is taken exactly as B2 stores it. The segments are
+    /// split from the raw string, not parsed as paths, so empty, `.` and `..`
+    /// segments are kept as they are.
     pub(crate) fn b2_download_file_by_name_url(
         &self,
         bucket: &str,
         filename: &Utf8Path,
     ) -> http::Uri {
-        let mut path = Utf8PathBuf::from(B2_FILE_URL_BASE);
-        path.push(bucket);
-        path.extend(filename);
+        let name = filename
+            .as_str()
+            .split('/')
+            .map(|segment| utf8_percent_encode(segment, B2_PATH_SEGMENT).to_string())
+            .collect::<Vec<_>>()
+            .join("/");
+        let bucket = utf8_percent_encode(bucket, B2_PATH_SEGMENT);
+        let path = format!("{B2_FILE_URL_BASE}/{bucket}/{name}");
 
         let url = self.authorization().download_url.clone();
-        url.join(path.as_str())
+        url.join(path)
     }
 }
 
@@ -96,6 +117,7 @@ impl B2Client {
 mod test {
     use std::sync::{Arc, Mutex};
 
+    use percent_encoding::percent_decode_str;
     use storage_driver::{Driver as _, StorageError};
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::net::TcpListener;
@@ -108,6 +130,7 @@ mod test {
     /// Download from a local server which answers each connection with the next
     /// response and then closes it. Returns the data written and the requests.
     async fn download(
+        filename: &str,
         responses: &'static [&'static str],
     ) -> (Result<(), StorageError>, Vec<u8>, Vec<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -139,9 +162,7 @@ mod test {
         );
 
         let mut data = Vec::new();
-        let result = client
-            .download("bucket", "file.txt".into(), &mut data)
-            .await;
+        let result = client.download("bucket", filename.into(), &mut data).await;
         let requests = requests.lock().unwrap().clone();
 
         (result, data, requests)
@@ -153,11 +174,14 @@ mod test {
 
     #[tokio::test]
     async fn resumes_an_interrupted_download() {
-        let (result, data, requests) = download(&[
-            INTERRUPTED,
-            "HTTP/1.1 206 Partial Content\r\ncontent-range: bytes 5-10/11\r\n\
-             content-length: 6\r\nconnection: close\r\n\r\n world",
-        ])
+        let (result, data, requests) = download(
+            "file.txt",
+            &[
+                INTERRUPTED,
+                "HTTP/1.1 206 Partial Content\r\ncontent-range: bytes 5-10/11\r\n\
+                 content-length: 6\r\nconnection: close\r\n\r\n world",
+            ],
+        )
         .await;
 
         result.unwrap();
@@ -168,10 +192,13 @@ mod test {
 
     #[tokio::test]
     async fn does_not_repeat_data_if_the_range_is_ignored() {
-        let (result, data, _) = download(&[
-            INTERRUPTED,
-            "HTTP/1.1 200 OK\r\ncontent-length: 11\r\nconnection: close\r\n\r\nhello world",
-        ])
+        let (result, data, _) = download(
+            "file.txt",
+            &[
+                INTERRUPTED,
+                "HTTP/1.1 200 OK\r\ncontent-length: 11\r\nconnection: close\r\n\r\nhello world",
+            ],
+        )
         .await;
 
         result.unwrap_err();
@@ -186,5 +213,76 @@ mod test {
             &url.to_string(),
             "https://f999.backblazeb2.test/file/bucket/path/to/my/stuff.txt"
         );
+    }
+
+    /// Names and the exact path they must be requested at.
+    const URL_TABLE: &[(&str, &str)] = &[
+        ("path/to/my/stuff.txt", "/file/bucket/path/to/my/stuff.txt"),
+        ("my-file_1.2~x.txt", "/file/bucket/my-file_1.2~x.txt"),
+        ("my file.txt", "/file/bucket/my%20file.txt"),
+        ("a?b.txt", "/file/bucket/a%3Fb.txt"),
+        ("a#b", "/file/bucket/a%23b"),
+        ("a%20b.txt", "/file/bucket/a%2520b.txt"),
+        ("a+b", "/file/bucket/a%2Bb"),
+        ("a&b=c", "/file/bucket/a%26b%3Dc"),
+        ("it's \"quoted\"", "/file/bucket/it%27s%20%22quoted%22"),
+        ("café.txt", "/file/bucket/caf%C3%A9.txt"),
+        ("🦀/crab.txt", "/file/bucket/%F0%9F%A6%80/crab.txt"),
+        ("a//b", "/file/bucket/a//b"),
+        ("/leading", "/file/bucket//leading"),
+        ("trailing/", "/file/bucket/trailing/"),
+        ("a/./b", "/file/bucket/a/./b"),
+        ("..", "/file/bucket/.."),
+    ];
+
+    #[test]
+    fn download_url_encodes_names() {
+        let client = B2Client::test();
+        for &(name, path) in URL_TABLE {
+            let url = client.b2_download_file_by_name_url("bucket", name.into());
+            assert_eq!(url.path(), path, "name {name:?}");
+            assert_eq!(url.query(), None, "name {name:?}");
+            assert_eq!(url.host(), Some("f999.backblazeb2.test"), "name {name:?}");
+        }
+    }
+
+    #[test]
+    fn download_url_decodes_to_the_name() {
+        let client = B2Client::test();
+        for &(name, _) in URL_TABLE {
+            let url = client.b2_download_file_by_name_url("bucket", name.into());
+            let encoded = url.path().strip_prefix("/file/bucket/").unwrap();
+            let decoded = percent_decode_str(encoded).decode_utf8().unwrap();
+            assert_eq!(decoded, name);
+        }
+    }
+
+    #[test]
+    fn download_url_never_panics() {
+        let client = B2Client::test();
+        let ascii = (0u8..=127).map(char::from);
+        let multibyte = ['é', '€', '😀', '\u{FEFF}', '\u{10FFFF}'];
+        for c in ascii.chain(multibyte) {
+            for name in [c.to_string(), format!("a{c}/b{c}")] {
+                let url = client.b2_download_file_by_name_url("bucket", name.as_str().into());
+                let encoded = url.path().strip_prefix("/file/bucket/").unwrap();
+                let decoded = percent_decode_str(encoded).decode_utf8().unwrap();
+                assert_eq!(decoded, name);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn requests_a_name_with_a_space_encoded() {
+        let (result, data, requests) = download(
+            "my file.txt",
+            &["HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok"],
+        )
+        .await;
+
+        result.unwrap();
+        assert_eq!(data, b"ok");
+        // The helper lowercases the request, so hex digits are lowercase here.
+        assert!(requests[0].starts_with("get /file/bucket/my%20file.txt http/1.1\r\n"));
     }
 }
