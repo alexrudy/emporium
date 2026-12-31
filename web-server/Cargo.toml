@@ -12,11 +12,9 @@ tls-aws-lc = ["hyperdriver/tls-aws-lc"]
 
 [dependencies]
 axum.workspace = true
-# Not imported: it is here for the minimum version. `hyperdriver`'s server is
-# `chateau`'s, and 0.5.5 carries on past passing errors accepting connections.
-chateau.workspace = true
 http.workspace = true
-hyperdriver.workspace = true
+hyperdriver = { workspace = true, features = ["bind-addr"] }
+serde.workspace = true
 telemetry = { workspace = true, features = ["axum"] }
 tokio = { workspace = true, features = ["net", "signal", "time"] }
 tokio-util.workspace = true
@@ -25,12 +23,6 @@ tracing.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt", "io-util", "test-util"] }
-
-[package.metadata.cargo-machete]
-ignored = ["chateau"]
-
-[package.metadata.cargo-udeps.ignore]
-normal = ["chateau"]
 
 [lints]
 workspace = true

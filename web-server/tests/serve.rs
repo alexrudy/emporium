@@ -4,11 +4,11 @@ use std::{net::SocketAddr, time::Duration};
 
 use axum::{Router, routing::get};
 use tokio::{
-    io::{AsyncReadExt as _, AsyncWriteExt as _},
-    net::TcpStream,
+    io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _},
+    net::{TcpStream, UnixStream},
     task::JoinHandle,
 };
-use web_server::{CancellationToken, ServerError, StandardLayers};
+use web_server::{BindAddr, BindStreamAddr, CancellationToken, ServerError, StandardLayers};
 
 struct Running {
     address: SocketAddr,
@@ -17,10 +17,12 @@ struct Running {
 }
 
 async fn start(router: Router, drain: Duration) -> Running {
-    let listener = web_server::bind("127.0.0.1:0".parse().unwrap())
+    let listener = web_server::bind(&"ip/127.0.0.1:0".parse().unwrap())
         .await
         .unwrap();
-    let address = listener.local_addr().unwrap();
+    let BindStreamAddr::Tcp(address) = listener.local_addr().unwrap() else {
+        panic!("expected a TCP listener");
+    };
     let shutdown = CancellationToken::new();
     let router = StandardLayers::new().apply(router);
     let server = tokio::spawn(web_server::serve(listener, router, shutdown.clone(), drain));
@@ -39,7 +41,7 @@ async fn send(address: SocketAddr, path: &str) -> TcpStream {
 }
 
 /// Everything the server sends before closing, in lowercase.
-async fn read(mut stream: TcpStream) -> String {
+async fn read(mut stream: impl AsyncRead + Unpin) -> String {
     let mut response = String::new();
     stream.read_to_string(&mut response).await.unwrap();
     response.to_lowercase()
@@ -120,4 +122,30 @@ async fn shutdown_does_not_wait_past_the_drain_time() {
         .expect("the server stopped")
         .unwrap()
         .unwrap();
+}
+
+#[tokio::test]
+async fn a_unix_socket_is_served_then_removed() {
+    let path = std::env::temp_dir().join(format!("web-server-{}.sock", std::process::id()));
+    let address: BindAddr = format!("unix/{}", path.display()).parse().unwrap();
+    let listener = web_server::bind(&address).await.unwrap();
+    let shutdown = CancellationToken::new();
+    let router = Router::new().route("/", get(|| async { "hello" }));
+    let server = tokio::spawn(web_server::serve(
+        listener,
+        router,
+        shutdown.clone(),
+        Duration::from_secs(5),
+    ));
+
+    let mut stream = UnixStream::connect(&path).await.unwrap();
+    stream
+        .write_all(b"GET / HTTP/1.1\r\nhost: test\r\nconnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    assert!(read(stream).await.contains("hello"));
+
+    shutdown.cancel();
+    server.await.unwrap().unwrap();
+    assert!(!path.exists());
 }

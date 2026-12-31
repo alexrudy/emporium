@@ -344,11 +344,12 @@ dependencies = [
 
 [[package]]
 name = "chateau"
-version = "0.5.5"
+version = "0.5.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4d5cb0c8fb5344d84834a6a17d3f5d509cb85a52c714c5f070117a84c0275b1f"
+checksum = "fbb54cd663af0e43dd44d3a694f54757c72611857b9c1a57324e4f2746ce46b8"
 dependencies = [
  "futures",
+ "if-addrs",
  "libc",
  "parking_lot 0.12.5",
  "pin-project",
@@ -976,9 +977,9 @@ dependencies = [
 
 [[package]]
 name = "hyperdriver"
-version = "0.14.0"
+version = "0.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a2e8ab0618e78234407902df168df4d42a80bc0fd97f10a8bc2e3c94b4539566"
+checksum = "d4ba661afc9b627b33e0dd32d441ea0b938cd06fd2f84e4c0eabfedcff5669af"
 dependencies = [
  "bytes",
  "camino",
@@ -1101,6 +1102,16 @@ checksum = "cb68373c0d6620ef8105e855e7745e18b0d00d3bdb07fb532e434244cdb9a714"
 dependencies = [
  "icu_normalizer",
  "icu_properties",
+]
+
+[[package]]
+name = "if-addrs"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "66e27d2dfde140aa27f47efd755d684f7149e8144084b1ccca0c09870b1fca05"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2523,7 +2534,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -3092,9 +3103,9 @@ name = "web-server"
 version = "0.11.0"
 dependencies = [
  "axum",
- "chateau",
  "http",
  "hyperdriver",
+ "serde",
  "telemetry",
  "tokio",
  "tokio-util",
