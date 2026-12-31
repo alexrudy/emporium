@@ -2,7 +2,14 @@ use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
 use tokio::io::AsyncWriteExt;
 use tracing::instrument;
 
-use storage_driver::{Driver, Metadata, Reader, StorageError, StorageErrorKind, Writer};
+use storage_driver::{
+    AtomicFile, Driver, Metadata, Reader, StorageError, StorageErrorKind, Writer,
+};
+
+/// The directory, beside `b`, where uploads are written before they replace an object.
+///
+/// It is outside `b`, so a temporary file is never listed as an object.
+const TEMP_DIR: &str = "tmp";
 
 /// Helper to convert io::Error to StorageError with appropriate kind detection
 fn io_error_to_storage(engine: &'static str, err: std::io::Error) -> StorageError {
@@ -41,11 +48,11 @@ impl LocalDriver {
         builder.build()
     }
 
-    /// The directory holding a bucket's files, under the root.
+    /// The directory holding a bucket's objects and temporary files, under the root.
     ///
     /// The bucket must be exactly one normal path component, so that joining it
     /// onto the root stays inside the root.
-    fn bucket_root(&self, bucket: &str, remote: Option<&str>) -> Result<Utf8PathBuf, StorageError> {
+    fn bucket_dir(&self, bucket: &str, remote: Option<&str>) -> Result<Utf8PathBuf, StorageError> {
         let mut components = Utf8Path::new(bucket).components();
         match (components.next(), components.next()) {
             (Some(Utf8Component::Normal(name)), None) if name == bucket => {}
@@ -58,7 +65,12 @@ impl LocalDriver {
             }
         }
 
-        let mut path = self.root.join(bucket);
+        Ok(self.root.join(bucket))
+    }
+
+    /// The directory holding a bucket's objects, under the root.
+    fn bucket_root(&self, bucket: &str, remote: Option<&str>) -> Result<Utf8PathBuf, StorageError> {
+        let mut path = self.bucket_dir(bucket, remote)?;
         path.push("b");
         Ok(path)
     }
@@ -149,33 +161,28 @@ impl Driver for LocalDriver {
         Ok(())
     }
 
+    /// Upload an object to the bucket.
+    ///
+    /// The contents are written to a temporary file under the bucket's `tmp` directory, which
+    /// replaces the object only once the upload has succeeded. A failed or cancelled upload
+    /// leaves any existing object unchanged. This protects against failed transfers, not power
+    /// loss.
     async fn upload(
         &self,
         bucket: &str,
         remote: &Utf8Path,
         local: &mut Reader<'_>,
     ) -> Result<(), StorageError> {
+        let temp_dir = self
+            .bucket_dir(bucket, Some(remote.as_str()))?
+            .join(TEMP_DIR);
         let remote = self.path(bucket, remote)?;
 
-        tokio::fs::create_dir_all(&remote.parent().unwrap())
+        let mut object = AtomicFile::create(&remote, Some(&temp_dir)).await?;
+        tokio::io::copy(local, object.writer())
             .await
             .map_err(|err| io_error_to_storage(self.name(), err))?;
-
-        let mut writer = tokio::io::BufWriter::new(
-            tokio::fs::File::create(&remote)
-                .await
-                .map_err(|err| io_error_to_storage(self.name(), err))?,
-        );
-
-        tokio::io::copy(local, &mut writer)
-            .await
-            .map_err(|err| io_error_to_storage(self.name(), err))?;
-
-        writer
-            .shutdown()
-            .await
-            .map_err(|err| io_error_to_storage(self.name(), err))?;
-        Ok(())
+        object.commit().await
     }
     async fn download(
         &self,
@@ -261,6 +268,8 @@ fn collect_list(path: &Utf8Path) -> std::io::Result<Vec<Utf8PathBuf>> {
     let target = path.parent().unwrap();
     visit(target, &mut files)?;
 
+    // Files outside `path` are dropped here. The bucket's `tmp` directory is a sibling of
+    // `b`, so its files never start with `path` and are never listed.
     Ok(files
         .into_iter()
         .filter_map(|p| {
@@ -442,5 +451,193 @@ mod tests {
 
         driver.delete("bkt", remote).await.unwrap();
         assert!(driver.metadata("bkt", remote).await.is_err());
+    }
+
+    /// One step in a scripted upload body.
+    enum Chunk {
+        /// Bytes to supply to the upload.
+        Data(&'static [u8]),
+        /// The reader fails here.
+        Fail,
+    }
+
+    /// An upload body whose chunks are sent by the test, so the test controls
+    /// when the upload is mid-transfer. The body ends when the sender is dropped.
+    struct Scripted(tokio::sync::mpsc::UnboundedReceiver<Chunk>);
+
+    impl tokio::io::AsyncRead for Scripted {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            use std::task::Poll;
+            match self.0.poll_recv(cx) {
+                Poll::Ready(Some(Chunk::Data(bytes))) => {
+                    buf.put_slice(bytes);
+                    Poll::Ready(Ok(()))
+                }
+                Poll::Ready(Some(Chunk::Fail)) => {
+                    Poll::Ready(Err(std::io::Error::other("reader failed")))
+                }
+                Poll::Ready(None) => Poll::Ready(Ok(())),
+                Poll::Pending => Poll::Pending,
+            }
+        }
+    }
+
+    /// The sorted names of every file under `dir`, relative to it.
+    fn files_under(dir: &Path) -> Vec<String> {
+        fn visit(base: &Path, dir: &Path, out: &mut Vec<String>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    visit(base, &path, out);
+                } else {
+                    out.push(path.strip_prefix(base).unwrap().display().to_string());
+                }
+            }
+        }
+        let mut out = Vec::new();
+        visit(dir, dir, &mut out);
+        out.sort();
+        out
+    }
+
+    /// Wait, without blocking the runtime, until `dir` has an entry in it.
+    async fn wait_for_entry(dir: &Path) {
+        for _ in 0..100_000 {
+            if std::fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_some()) {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("no entry appeared in {}", dir.display());
+    }
+
+    #[tokio::test]
+    async fn failed_upload_keeps_existing_object() {
+        let (_tmp, _base, root) = setup();
+        let driver = LocalDriver::new(root.clone());
+        let mut reader = tokio::io::BufReader::new(&b"old contents"[..]);
+        driver
+            .upload("bkt", Utf8Path::new("obj"), &mut reader)
+            .await
+            .unwrap();
+
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        tx.send(Chunk::Data(b"partial")).unwrap();
+        tx.send(Chunk::Fail).unwrap();
+        let mut body = tokio::io::BufReader::new(Scripted(rx));
+        driver
+            .upload("bkt", Utf8Path::new("obj"), &mut body)
+            .await
+            .unwrap_err();
+
+        let mut sink: Vec<u8> = Vec::new();
+        driver
+            .download("bkt", Utf8Path::new("obj"), &mut sink)
+            .await
+            .unwrap();
+        assert_eq!(sink, b"old contents");
+        assert_eq!(driver.list("bkt", None).await.unwrap(), ["obj"]);
+        assert!(
+            files_under(root.join("bkt").as_std_path())
+                .iter()
+                .all(|f| f == "b/obj")
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_upload_creates_no_object() {
+        let (_tmp, _base, root) = setup();
+        let driver = LocalDriver::new(root.clone());
+
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        tx.send(Chunk::Data(b"partial")).unwrap();
+        tx.send(Chunk::Fail).unwrap();
+        let mut body = tokio::io::BufReader::new(Scripted(rx));
+        driver
+            .upload("bkt", Utf8Path::new("obj"), &mut body)
+            .await
+            .unwrap_err();
+
+        assert!(driver.list("bkt", None).await.unwrap().is_empty());
+        assert!(files_under(root.join("bkt").as_std_path()).is_empty());
+    }
+
+    #[tokio::test]
+    async fn list_during_and_after_upload_shows_no_temporary_file() {
+        let (_tmp, _base, root) = setup();
+        let driver = std::sync::Arc::new(LocalDriver::new(root.clone()));
+        let mut reader = tokio::io::BufReader::new(&b"old"[..]);
+        driver
+            .upload("bkt", Utf8Path::new("obj"), &mut reader)
+            .await
+            .unwrap();
+        let bucket_dir = root.join("bkt");
+
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let upload = {
+            let driver = driver.clone();
+            tokio::spawn(async move {
+                let mut body = tokio::io::BufReader::new(Scripted(rx));
+                driver.upload("bkt", Utf8Path::new("obj"), &mut body).await
+            })
+        };
+
+        tx.send(Chunk::Data(b"partial")).unwrap();
+        wait_for_entry(bucket_dir.join("tmp").as_std_path()).await;
+        assert_eq!(driver.list("bkt", None).await.unwrap(), ["obj"]);
+
+        tx.send(Chunk::Data(b" more")).unwrap();
+        drop(tx);
+        upload.await.unwrap().unwrap();
+
+        assert_eq!(driver.list("bkt", None).await.unwrap(), ["obj"]);
+        let mut sink: Vec<u8> = Vec::new();
+        driver
+            .download("bkt", Utf8Path::new("obj"), &mut sink)
+            .await
+            .unwrap();
+        assert_eq!(sink, b"partial more");
+        assert!(files_under(bucket_dir.join("tmp").as_std_path()).is_empty());
+    }
+
+    #[tokio::test]
+    async fn aborted_upload_keeps_object_and_leaves_no_temporary_file() {
+        let (_tmp, _base, root) = setup();
+        let driver = std::sync::Arc::new(LocalDriver::new(root.clone()));
+        let mut reader = tokio::io::BufReader::new(&b"old"[..]);
+        driver
+            .upload("bkt", Utf8Path::new("obj"), &mut reader)
+            .await
+            .unwrap();
+        let bucket_dir = root.join("bkt");
+
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let upload = {
+            let driver = driver.clone();
+            tokio::spawn(async move {
+                let mut body = tokio::io::BufReader::new(Scripted(rx));
+                driver.upload("bkt", Utf8Path::new("obj"), &mut body).await
+            })
+        };
+        tx.send(Chunk::Data(b"partial")).unwrap();
+        wait_for_entry(bucket_dir.join("tmp").as_std_path()).await;
+
+        upload.abort();
+        assert!(upload.await.unwrap_err().is_cancelled());
+
+        let mut sink: Vec<u8> = Vec::new();
+        driver
+            .download("bkt", Utf8Path::new("obj"), &mut sink)
+            .await
+            .unwrap();
+        assert_eq!(sink, b"old");
+        assert!(files_under(bucket_dir.join("tmp").as_std_path()).is_empty());
     }
 }
