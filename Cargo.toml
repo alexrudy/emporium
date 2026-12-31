@@ -10,7 +10,6 @@ members = [
     "services/mailgun",
     "services/octocat",
     "services/onepassword",
-    "services/registry",
     "services/tailscale",
     "storage",
     "storage-driver",
@@ -69,12 +68,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_urlencoded = "0.7"
 sha1 = "0.11"
-sha2 = "0.11"
 static_assertions = "1"
 systemd-connector = "0.1"
 tempfile = "3"
 toml = "1.1"
-toml_edit = { version = "0.25.11", features = ["serde"] }
 thiserror = "2"
 tokio-util = "0.7"
 tower = { version = "0.5", features = ["util"] }
@@ -84,7 +81,6 @@ tracing-appender = "0.2"
 tracing-error = "0.2"
 tracing-journald = "0.3"
 tracing-opentelemetry = { version = "0.34", default-features = false }
-uuid = { version = "1", features = ["v4"] }
 url = "2"
 yacme = { version = "5.0.1" }
 zeroize = "1"
@@ -100,7 +96,6 @@ linode = { path = "services/linode" }
 mailgun = { path = "services/mailgun" }
 octocat = { path = "services/octocat" }
 onepassword = { path = "services/onepassword" }
-registry = { path = "services/registry" }
 tailscale = { path = "services/tailscale" }
 storage = { path = "storage" }
 storage-driver = { path = "storage-driver" }
