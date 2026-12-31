@@ -53,9 +53,12 @@ impl Epoch {
 impl FromStr for Epoch {
     type Err = InvalidEpoch;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        // `strptime` accepts a signed year, so that a name like `-20200101`
-        // would be read as a date long past and expired.
-        if s.contains(['+', '-']) {
+        // `strptime` accepts short fields and signed years, so names such as
+        // `2020111` or `-20200101` would be read as old dates and could be
+        // expired. Names that are not exactly eight ASCII digits must not be
+        // read as dates at all. This checks bytes, so whitespace and non-ASCII
+        // digits are rejected too.
+        if s.len() != 8 || !s.bytes().all(|b| b.is_ascii_digit()) {
             return Err(InvalidEpoch::new(s.into()));
         }
 
@@ -185,9 +188,23 @@ mod test {
             "2020-01-01",
             "+20200101",
             "-20200101",
+            "2020111",
+            "1234121",
+            "202001011",
+            "2020 101",
+            " 2020101",
+            "20200101 ",
+            "\u{0662}\u{0660}\u{0662}\u{0660}\u{0660}\u{0661}\u{0660}\u{0661}",
         ] {
             assert!(Epoch::from_str(value).is_err(), "{value:?}");
         }
+    }
+
+    #[test]
+    fn valid_epoch_round_trips() {
+        let epoch = Epoch::from_str("20201101").unwrap();
+        assert_eq!(epoch.to_path().as_str(), "20201101");
+        assert_eq!(Epoch::from_str(epoch.to_path().as_str()).unwrap(), epoch);
     }
 
     #[test]
