@@ -359,7 +359,7 @@ mod tests {
         assert_eq!(requests.load(Ordering::SeqCst), 2);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn dropping_the_first_caller_does_not_break_the_second() {
         let (transport, requests) = authorizing_transport(Duration::from_millis(50), 0);
         let multi = multi_client(&["b"], transport);
