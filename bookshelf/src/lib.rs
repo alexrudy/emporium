@@ -236,8 +236,8 @@ impl Bookshelf {
     /// Get a volume by name, creating it if it does not exist.
     ///
     /// The volume is a snapshot of the listing from [`Bookshelf::list`]. A
-    /// volume which does not exist yet is returned empty. It is only listed
-    /// once something is uploaded to it through a volume or book.
+    /// volume which does not exist yet is returned empty, and that is not cached:
+    /// the next lookup lists storage again.
     #[instrument(level="debug", skip(self), fields(bucket = %self.bucket, prefix = ?self.prefix))]
     pub async fn volume(&self, name: &str) -> Result<Volume, Error> {
         //TODO: Don't list all volumes, just check if the volume exists.
@@ -247,6 +247,9 @@ impl Bookshelf {
             .into_iter()
             .find(|s| s.name() == name)
             .unwrap_or_else(|| {
+                // Another process may create this volume, so list storage again
+                // the next time, rather than caching that it is missing.
+                *self.volumes.lock().unwrap() = None;
                 tracing::trace!("Creating new bookshelf: {}", name);
                 Volume::new(
                     self.storage.clone(),
@@ -1185,6 +1188,23 @@ mod test {
         tokio::join!(listing, change);
 
         assert_eq!(latest(&shelf, "a/v1").await, Some(epoch!(2020 / 1 / 3)));
+    }
+
+    #[tokio::test]
+    async fn missing_volume_is_found_once_another_process_creates_it() {
+        let (shelf, storage, _control) = two_volumes().await;
+        assert!(shelf.volume("c/v3").await.unwrap().list().is_empty());
+
+        storage
+            .upload(
+                "bucket",
+                Utf8Path::new("c/v3/20200101/f"),
+                &mut std::io::Cursor::new("f"),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(shelf.volume("c/v3").await.unwrap().list().len(), 1);
     }
 
     #[tokio::test]
