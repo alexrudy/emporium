@@ -564,12 +564,14 @@ mod tests {
             })
             .finish();
 
-        let token = tracing::subscriber::with_default(subscriber, || {
-            // Other tests may have cached "disabled" for these log callsites while no
-            // subscriber was set, so recompute them before emitting the events.
-            tracing::callsite::rebuild_interest_cache();
-            GithubApp::authentication_token(&app, Some(now)).unwrap()
-        });
+        // Tracing caches whether a log callsite is enabled for the whole process, using the
+        // subscriber of whichever thread reaches it first. A subscriber scoped to this thread
+        // can lose that race to another test and capture nothing, so install it globally, then
+        // recompute any callsites which were cached before it was in place.
+        tracing::subscriber::set_global_default(subscriber).unwrap();
+        tracing::callsite::rebuild_interest_cache();
+
+        let token = GithubApp::authentication_token(&app, Some(now)).unwrap();
 
         let output = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
         // Make sure the subscriber actually saw the events, so the absence check means something.
