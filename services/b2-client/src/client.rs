@@ -274,6 +274,11 @@ impl Driver for B2Client {
         Ok(info.into())
     }
 
+    /// Delete a file, including every version of it.
+    ///
+    /// B2 keeps old versions and hide markers, so this removes the file's history
+    /// permanently, not only its current version. To hide a file and keep its history,
+    /// use [`B2Client::hide_file`] instead.
     async fn delete(&self, bucket: &str, remote: &Utf8Path) -> Result<(), StorageError> {
         let bucket_id = auth!(self.get_bucket(bucket))
             .await
