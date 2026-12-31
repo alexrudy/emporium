@@ -1,25 +1,34 @@
-use std::{io, net::SocketAddr, time::Duration};
+use std::time::Duration;
 
 use axum::Router;
 use hyperdriver::server::{
     Server, ServerConnectionInfoExt as _, ServerError, ServerProtocolExt as _, conn::Acceptor,
 };
-use tokio::net::TcpListener;
+use hyperdriver::stream::bind::{BindAddr, BindError, BindListener};
 use tokio_util::sync::CancellationToken;
 
 /// Listen on `address`, and log where.
-pub async fn bind(address: SocketAddr) -> io::Result<TcpListener> {
-    let listener = TcpListener::bind(address)
-        .await
-        .map_err(|error| io::Error::new(error.kind(), format!("binding {address}: {error}")))?;
-    tracing::info!(address = %listener.local_addr()?, "listening");
+///
+/// An address names its protocol, so that it can come from configuration:
+/// `ip/127.0.0.1:3000`, `if/eth0:3000`, `unix//run/app.sock`, or `systemd/web`
+/// for a socket passed by systemd. See [`hyperdriver::stream::bind`].
+///
+/// The [`BindError`]'s message names the address. Why it could not be bound is
+/// in its [`source`](std::error::Error::source).
+pub async fn bind(address: &BindAddr) -> Result<BindListener, BindError> {
+    let listener = address.bind().await?;
+    // `address` may leave the port, interface or socket path to be resolved.
+    match listener.local_addr() {
+        Ok(local) => tracing::info!(%address, %local, "listening"),
+        Err(error) => tracing::info!(%address, %error, "listening, at an unknown local address"),
+    }
     Ok(listener)
 }
 
 /// Serve `router` over HTTP/1.1 and HTTP/2 until `shutdown` is cancelled.
 ///
-/// `listener` is a [`TcpListener`], a Unix listener, or an [`Acceptor`], which
-/// is how TLS is served. Each request has its connection's
+/// `listener` is from [`bind`], or is a Tokio TCP or Unix listener, or an
+/// [`Acceptor`], which is how TLS is served. Each request has its connection's
 /// `hyperdriver::info::ConnectionInfo` in its extensions.
 ///
 /// On shutdown no more connections are accepted, and those which are open have
