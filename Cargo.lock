@@ -1291,6 +1291,8 @@ dependencies = [
  "serde_json",
  "static_assertions",
  "thiserror",
+ "tokio",
+ "tower",
  "tracing",
 ]
 
