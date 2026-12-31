@@ -507,15 +507,17 @@ mod tests {
         out
     }
 
-    /// Wait, without blocking the runtime, until `dir` has an entry in it.
-    async fn wait_for_entry(dir: &Path) {
-        for _ in 0..100_000 {
-            if std::fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_some()) {
-                return;
-            }
+    /// Wait for `condition`, while other tasks on this runtime make progress.
+    ///
+    /// Temporary files are created on a blocking thread, and removed on one if the upload is
+    /// aborted while its file is being created, so neither happens at a predictable moment.
+    async fn wait_until(what: &str, condition: impl Fn() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !condition() {
+            assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+            std::thread::sleep(std::time::Duration::from_millis(1));
             tokio::task::yield_now().await;
         }
-        panic!("no entry appeared in {}", dir.display());
     }
 
     #[tokio::test]
@@ -590,7 +592,8 @@ mod tests {
         };
 
         tx.send(Chunk::Data(b"partial")).unwrap();
-        wait_for_entry(bucket_dir.join("tmp").as_std_path()).await;
+        let temp_files = || files_under(bucket_dir.join("tmp").as_std_path());
+        wait_until("temporary file created", || !temp_files().is_empty()).await;
         assert_eq!(driver.list("bkt", None).await.unwrap(), ["obj"]);
 
         tx.send(Chunk::Data(b" more")).unwrap();
@@ -604,7 +607,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(sink, b"partial more");
-        assert!(files_under(bucket_dir.join("tmp").as_std_path()).is_empty());
+        assert!(temp_files().is_empty());
     }
 
     #[tokio::test]
@@ -627,7 +630,8 @@ mod tests {
             })
         };
         tx.send(Chunk::Data(b"partial")).unwrap();
-        wait_for_entry(bucket_dir.join("tmp").as_std_path()).await;
+        let temp_files = || files_under(bucket_dir.join("tmp").as_std_path());
+        wait_until("temporary file created", || !temp_files().is_empty()).await;
 
         upload.abort();
         assert!(upload.await.unwrap_err().is_cancelled());
@@ -638,6 +642,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(sink, b"old");
-        assert!(files_under(bucket_dir.join("tmp").as_std_path()).is_empty());
+        wait_until("temporary file removed", || temp_files().is_empty()).await;
     }
 }
