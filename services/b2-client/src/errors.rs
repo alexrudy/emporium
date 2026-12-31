@@ -44,6 +44,9 @@ pub enum B2ErrorCode {
     /// The authorization token has expired, and should be refreshed.
     ExpiredAuthToken,
 
+    /// The authorization token is not valid for this request, and should be refreshed.
+    BadAuthToken,
+
     /// The request was malformed or invalid.
     BadRequest,
 
@@ -55,6 +58,7 @@ impl fmt::Display for B2ErrorCode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             B2ErrorCode::ExpiredAuthToken => f.write_str("expired_auth_token"),
+            B2ErrorCode::BadAuthToken => f.write_str("bad_auth_token"),
             B2ErrorCode::BadRequest => f.write_str("bad_request"),
             B2ErrorCode::Other(message) => f.write_str(message),
         }
@@ -65,9 +69,22 @@ impl From<String> for B2ErrorCode {
     fn from(value: String) -> Self {
         match value.as_str() {
             "expired_auth_token" => B2ErrorCode::ExpiredAuthToken,
+            "bad_auth_token" => B2ErrorCode::BadAuthToken,
             "bad_request" => B2ErrorCode::BadRequest,
             _ => B2ErrorCode::Other(value),
         }
+    }
+}
+
+impl B2ErrorCode {
+    /// Whether getting a new authorization, or a new upload URL, may let a request succeed.
+    ///
+    /// B2 asks clients to do this for both an expired token and a bad one.
+    pub(crate) fn needs_new_authorization(&self) -> bool {
+        matches!(
+            self,
+            B2ErrorCode::ExpiredAuthToken | B2ErrorCode::BadAuthToken
+        )
     }
 }
 
@@ -171,6 +188,7 @@ impl B2RequestError {
                 let kind = match arc.as_ref() {
                     B2RequestError::B2(b2_err) => match b2_err.kind() {
                         B2ErrorCode::ExpiredAuthToken => StorageErrorKind::AuthExpired,
+                        B2ErrorCode::BadAuthToken => StorageErrorKind::PermissionDenied,
                         B2ErrorCode::BadRequest => StorageErrorKind::InvalidRequest,
                         B2ErrorCode::Other(_) => match b2_err.status_code() {
                             StatusCode::NOT_FOUND => StorageErrorKind::NotFound,
@@ -204,6 +222,7 @@ impl From<B2RequestError> for StorageError {
             B2RequestError::B2(b2_err) => {
                 match b2_err.kind() {
                     B2ErrorCode::ExpiredAuthToken => StorageErrorKind::AuthExpired,
+                    B2ErrorCode::BadAuthToken => StorageErrorKind::PermissionDenied,
                     B2ErrorCode::BadRequest => StorageErrorKind::InvalidRequest,
                     B2ErrorCode::Other(_) => {
                         // Check status code for more specific errors

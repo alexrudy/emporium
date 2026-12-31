@@ -434,7 +434,7 @@ impl B2Client {
     ///
     /// Data up to the large file threshold is uploaded directly, and anything
     /// longer as a B2 large file. The reader can only be consumed once, so each request
-    /// refreshes an expired authorization itself, and callers must not repeat
+    /// refreshes an expired or bad authorization itself, and callers must not repeat
     /// the whole upload.
     #[tracing::instrument(level = "debug", skip_all, fields(%bucket, remote=%filename.file_name().unwrap()))]
     pub(crate) async fn upload_reader(

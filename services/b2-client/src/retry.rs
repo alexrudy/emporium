@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use api_client::Backoff;
 
-use crate::{B2RequestError, errors::B2ErrorCode};
+use crate::B2RequestError;
 
 /// The number of times a B2 request is sent before giving up.
 const MAX_ATTEMPTS: u32 = 5;
@@ -19,13 +19,12 @@ pub(crate) fn backoff() -> Backoff {
 
 /// Whether an upload should be attempted again with a new upload URL.
 ///
-/// Upload URLs have their own authorization token, so an expired token is also
+/// Upload URLs have their own authorization token, so an expired or bad token is also
 /// solved by fetching a new URL.
 pub(crate) fn is_retryable_upload(backoff: &Backoff, error: &B2RequestError) -> bool {
     match error {
         B2RequestError::B2(error) => {
-            backoff.is_retryable(error.status_code())
-                || matches!(error.kind(), B2ErrorCode::ExpiredAuthToken)
+            backoff.is_retryable(error.status_code()) || error.kind().needs_new_authorization()
         }
         B2RequestError::Client(_) => true,
         _ => false,
@@ -52,6 +51,8 @@ mod tests {
         r#"{"uploadUrl":"https://upload.backblaze.test/upload","authorizationToken":"t"}"#;
 
     const AUTHORIZATION: &str = r#"{"accountId":"a","authorizationToken":"t","apiUrl":"https://api.backblazeb2.test","downloadUrl":"https://f999.backblazeb2.test","recommendedPartSize":100000000}"#;
+    const BAD_TOKEN: &str = r#"{"status":401,"code":"bad_auth_token","message":"bad"}"#;
+    const NO_FILES: &str = r#"{"files":[],"nextFileName":null}"#;
 
     /// A client which answers requests with the given responses, in order.
     fn client(responses: &'static [(u16, &'static str)]) -> (B2Client, Arc<AtomicUsize>) {
@@ -122,6 +123,87 @@ mod tests {
             .unwrap();
 
         assert_eq!(calls.load(Ordering::SeqCst), 4);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn upload_with_bad_token_retries_with_a_new_url() {
+        let (client, calls) = client(&[
+            (200, UPLOAD_URL),
+            (401, BAD_TOKEN),
+            (200, UPLOAD_URL),
+            (200, r#"{"action":"upload"}"#),
+        ]);
+
+        client
+            .upload_bytes(
+                "b".to_owned().into(),
+                bytes::Bytes::from_static(b"data"),
+                "file".into(),
+                None,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn upload_with_bad_token_gives_up_at_the_attempt_limit() {
+        // One upload URL, then each of the attempts is followed by a new URL,
+        // except the last, which has no retries left.
+        let (client, calls) = client(&[
+            (200, UPLOAD_URL),
+            (401, BAD_TOKEN),
+            (200, UPLOAD_URL),
+            (401, BAD_TOKEN),
+            (200, UPLOAD_URL),
+            (401, BAD_TOKEN),
+            (200, UPLOAD_URL),
+            (401, BAD_TOKEN),
+            (200, UPLOAD_URL),
+            (401, BAD_TOKEN),
+        ]);
+
+        let error = client
+            .upload_bytes(
+                "b".to_owned().into(),
+                bytes::Bytes::from_static(b"data"),
+                "file".into(),
+                None,
+            )
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.b2().unwrap().kind().to_string(), "bad_auth_token");
+        assert_eq!(calls.load(Ordering::SeqCst), 2 * ATTEMPTS);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bad_token_authorizes_again_and_retries() {
+        use storage_driver::Driver as _;
+
+        let (client, calls) = client(&[
+            (401, BAD_TOKEN),
+            (200, AUTHORIZATION),
+            (200, BUCKETS),
+            (200, NO_FILES),
+        ]);
+
+        client.delete("b", "file".into()).await.unwrap();
+
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bad_token_after_reauthorizing_is_permission_denied() {
+        use storage_driver::{Driver as _, StorageErrorKind};
+
+        let (client, calls) = client(&[(401, BAD_TOKEN), (200, AUTHORIZATION), (401, BAD_TOKEN)]);
+
+        let error = client.delete("b", "file".into()).await.unwrap_err();
+
+        assert_eq!(error.kind(), StorageErrorKind::PermissionDenied);
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
     }
 
     #[tokio::test(start_paused = true)]
