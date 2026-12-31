@@ -585,7 +585,6 @@ impl GithubApp {
         }
 
         let body = resp.text().await.map_err(Error::Body)?;
-        tracing::trace!(id=%installation_id, "Got response for installation: {:?}", body);
         let access: InstallationAccess = serde_json::from_str(&body)?;
         tracing::debug!(
             expires=%access.expires_at,
@@ -670,7 +669,6 @@ impl GithubApp {
 
         let encoded_token: Secret = token.rendered()?.into();
         tracing::debug!(app = self.app_id, "Created a new Github App",);
-        tracing::trace!(app = self.app_id, jwt=%encoded_token.revealed(), "Github App JWT");
         let cache = TokenCache::new(
             encoded_token.clone(),
             expire_at - SignedDuration::from_secs(CLOCK_DRIFT_OFFSET_SECONDS),
@@ -707,6 +705,58 @@ mod tests {
                     .build_service(),
             }
         }
+    }
+
+    /// A writer that appends everything tracing emits to a shared buffer.
+    #[derive(Clone, Default)]
+    struct CapturedLogs(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CapturedLogs {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn authentication_token_is_not_logged_at_trace() {
+        let now: Timestamp = "2014-07-08T09:10:11Z".parse().unwrap();
+        let app = GithubApp::test();
+
+        let logs = CapturedLogs::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_ansi(false)
+            .with_writer({
+                let logs = logs.clone();
+                move || logs.clone()
+            })
+            .finish();
+
+        // Tracing caches whether a log callsite is enabled for the whole process, using the
+        // subscriber of whichever thread reaches it first. A subscriber scoped to this thread
+        // can lose that race to another test and capture nothing, so install it globally, then
+        // recompute any callsites which were cached before it was in place.
+        tracing::subscriber::set_global_default(subscriber).unwrap();
+        tracing::callsite::rebuild_interest_cache();
+
+        let token = GithubApp::authentication_token(&app, Some(now)).unwrap();
+
+        let output = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        // Make sure the subscriber actually saw the events, so the absence check means something.
+        // Don't print `output` in either failure message: it could carry the JWT.
+        assert!(
+            output.contains("Created a new Github App"),
+            "the subscriber did not capture the expected debug event"
+        );
+        assert!(
+            !output.contains(token.revealed()),
+            "the signed app JWT was written to the trace logs"
+        );
     }
 
     #[test]
