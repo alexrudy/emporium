@@ -77,9 +77,10 @@ struct UploadFileResponse {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct FinishLargeFileBody<'s> {
+struct FinishLargeFileBody {
     file_id: FileID,
-    part_sha1_array: &'s [[u8; 20]],
+    /// Lowercase hex SHA1 digests, in part order.
+    part_sha1_array: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -273,7 +274,7 @@ impl B2Client {
     ) -> Result<(), B2RequestError> {
         let body = FinishLargeFileBody {
             file_id: info.id().clone(),
-            part_sha1_array: shas,
+            part_sha1_array: shas.iter().map(hex::encode).collect(),
         };
 
         let resp = self
@@ -608,16 +609,26 @@ mod tests {
     }
 
     /// Upload `data` with 4 byte parts and the given threshold, expiring the authorization token on the
-    /// first request to each of the `expire` paths. Returns the requests made.
-    async fn upload(data: &[u8], threshold: usize, expire: &[&'static str]) -> Vec<String> {
+    /// first request to each of the `expire` paths.
+    ///
+    /// Returns the requests made, and the JSON body of `b2_finish_large_file`.
+    /// Part 1 is slow to finish, so the parts finish out of order.
+    async fn upload(
+        data: &[u8],
+        threshold: usize,
+        expire: &[&'static str],
+    ) -> (Vec<String>, Option<serde_json::Value>) {
         const AUTHORIZATION: &str = r#"{"accountId":"a","authorizationToken":"t","apiUrl":"https://api.backblazeb2.test","downloadUrl":"https://f999.backblazeb2.test","recommendedPartSize":4}"#;
         const FILE: &str = r#"{"accountId":"a","action":"start","bucketId":"b","contentLength":0,"contentType":"b2/x-auto","fileId":"f","fileName":"file","uploadTimestamp":1}"#;
 
         let requests = Arc::new(Mutex::new(Vec::new()));
         let seen = requests.clone();
+        let finish = Arc::new(Mutex::new(None));
+        let finished = finish.clone();
         let expire = Arc::new(Mutex::new(expire.to_vec()));
         let service = tower::service_fn(move |req: http::Request<Body>| {
             let seen = seen.clone();
+            let finished = finished.clone();
             let expire = expire.clone();
             async move {
                 use http_body_util::BodyExt as _;
@@ -625,6 +636,7 @@ mod tests {
                 let name = req.uri().path().rsplit('/').next().unwrap().to_owned();
                 let part = req.headers().get("X-Bz-Part-Number").cloned();
                 let body = req.into_body().collect().await.unwrap().to_bytes();
+                let slow = part.as_ref().is_some_and(|part| part == "1");
                 seen.lock().unwrap().push(match (name.as_str(), part) {
                     ("upload", Some(part)) => format!(
                         "part {}: {}",
@@ -634,6 +646,12 @@ mod tests {
                     ("upload", None) => format!("file: {}", String::from_utf8_lossy(&body)),
                     _ => name.clone(),
                 });
+                if name == "b2_finish_large_file" {
+                    *finished.lock().unwrap() = Some(serde_json::from_slice(&body).unwrap());
+                }
+                if slow {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
 
                 let mut expire = expire.lock().unwrap();
                 let (status, body) = if let Some(i) = expire.iter().position(|e| *e == name) {
@@ -688,22 +706,24 @@ mod tests {
         parts.sort();
         requests.retain(|r| !r.starts_with("part "));
         requests.extend(parts);
-        requests
+        let finish = finish.lock().unwrap().clone();
+        (requests, finish)
     }
 
     #[tokio::test(start_paused = true)]
     async fn data_which_fits_in_one_part_is_uploaded_directly() {
-        assert_eq!(upload(b"", 0, &[]).await, ["b2_get_upload_url", "file: "]);
+        assert_eq!(upload(b"", 0, &[]).await.0, ["b2_get_upload_url", "file: "]);
         assert_eq!(
-            upload(b"1234", 0, &[]).await,
+            upload(b"1234", 0, &[]).await.0,
             ["b2_get_upload_url", "file: 1234"]
         );
     }
 
     #[tokio::test(start_paused = true)]
     async fn longer_data_is_uploaded_in_parts() {
+        let (requests, finish) = upload(b"123456789", 0, &[]).await;
         assert_eq!(
-            upload(b"123456789", 0, &[]).await,
+            requests,
             [
                 "b2_start_large_file",
                 "b2_get_upload_part_url",
@@ -715,18 +735,32 @@ mod tests {
                 "part 3: 9",
             ]
         );
+
+        // Part 1 finished last, but its digest is still first. The expected digests
+        // were computed with `printf 1234 | shasum -a 1`, and likewise for 5678 and 9.
+        assert_eq!(
+            finish,
+            Some(serde_json::json!({
+                "fileId": "f",
+                "partSha1Array": [
+                    "7110eda4d09e062aa5e4a390b0a572ac0d2c0220",
+                    "2abd55e001c524cb2cf6300a89ca6366848a77d5",
+                    "0ade7c2cf97f75d009975f4d720d1fa6c19f4897",
+                ],
+            }))
+        );
     }
 
     #[tokio::test(start_paused = true)]
     async fn threshold_delays_the_switch_to_parts() {
         assert_eq!(
-            upload(b"123456", 6, &[]).await,
+            upload(b"123456", 6, &[]).await.0,
             ["b2_get_upload_url", "file: 123456"]
         );
 
         // Both a threshold within a part, and one covering several of them.
         for threshold in [6, 9] {
-            let requests = upload(b"1234567890", threshold, &[]).await;
+            let (requests, _) = upload(b"1234567890", threshold, &[]).await;
             let parts: Vec<_> = requests.iter().filter(|r| r.starts_with("part ")).collect();
             assert_eq!(parts, ["part 1: 1234", "part 2: 5678", "part 3: 90"]);
         }
@@ -734,7 +768,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn expired_authorization_is_refreshed_during_a_large_upload() {
-        let requests = upload(
+        let (requests, _) = upload(
             b"12345",
             0,
             &[
