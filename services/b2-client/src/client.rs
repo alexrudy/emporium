@@ -70,27 +70,36 @@ pub struct B2Client {
 impl B2Client {
     #[cfg(test)]
     pub(crate) fn test() -> Self {
-        let client = hyperdriver::Client::build_tcp_http().build_service();
+        let client = hyperdriver::Client::build_tcp_http()
+            .without_timeout()
+            .build_service();
         let authorization = B2Authorization::test();
         let keys = B2ApplicationKey::test();
         B2Client::from_client_and_authorization(client, authorization, keys)
     }
 
+    /// Create a client which uses `client` for its requests.
+    ///
+    /// The transport should have no timeout of its own: the API client's timeout,
+    /// which starts at [`crate::B2_DEFAULT_TIMEOUT`], applies to every request.
     pub(crate) fn from_client_and_authorization(
         client: hyperdriver::client::SharedClientService<Body, Body>,
         authorization: B2Authorization,
         keys: B2ApplicationKey,
     ) -> Self {
+        let api_client = api_client::ApiClient::new_with_inner_service(
+            authorization
+                .api_url
+                .to_string()
+                .parse()
+                .expect("Invalid API URL"),
+            authorization,
+            client,
+        );
+        api_client.set_timeout(crate::B2_DEFAULT_TIMEOUT);
+
         B2Client {
-            client: api_client::ApiClient::new_with_inner_service(
-                authorization
-                    .api_url
-                    .to_string()
-                    .parse()
-                    .expect("Invalid API URL"),
-                authorization,
-                client,
-            ),
+            client: api_client,
             keys: Arc::new(keys),
             buckets: Default::default(),
             uploads: Default::default(),

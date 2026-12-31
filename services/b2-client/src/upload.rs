@@ -1,5 +1,6 @@
 use std::io;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use camino::Utf8PathBuf;
@@ -8,6 +9,7 @@ use tokio::io::AsyncBufReadExt;
 use tokio::task::{JoinError, JoinSet};
 
 use api_client::Secret;
+use api_client::timeout::RequestTimeout;
 use camino::Utf8Path;
 use http::Uri;
 use hyperdriver::Body;
@@ -119,6 +121,21 @@ async fn sha1_digest(data: Bytes) -> [u8; 20] {
         .expect("blocking thread")
 }
 
+/// The slowest rate, in bytes per second, at which an upload body is expected to
+/// be sent: 128 KiB per second, about 1 Mbit/s.
+///
+/// An upload's timeout is the client's timeout plus the time its body takes at
+/// this rate. A slow connection which keeps sending still finishes, and a stalled
+/// one still fails.
+const UPLOAD_MIN_RATE: u64 = 128 * 1024;
+
+/// The timeout for an upload of `content_length` bytes, from the client's timeout.
+fn upload_timeout(client_timeout: Duration, content_length: usize) -> RequestTimeout {
+    let bytes = u64::try_from(content_length).unwrap_or(u64::MAX);
+    let transfer = Duration::from_secs(bytes.div_ceil(UPLOAD_MIN_RATE));
+    RequestTimeout(client_timeout.saturating_add(transfer))
+}
+
 /// Upload state for a single upload request.
 ///
 /// B2 uploads are a multi-step process, this struct tracks the URL and authorization
@@ -159,6 +176,7 @@ impl B2Uploader {
             )
             .header(http::header::CONTENT_LENGTH, content_length)
             .header("X-Bz-Content-Sha1", hex::encode(content_sha))
+            .extension(upload_timeout(self.client.get_timeout(), content_length))
             .body(file)
             .expect("Failed to build upload request");
 
@@ -196,6 +214,7 @@ impl B2Uploader {
             .header(http::header::CONTENT_LENGTH, content_length)
             .header("X-Bz-Part-Number", part_number)
             .header("X-Bz-Content-Sha1", hex::encode(content_sha))
+            .extension(upload_timeout(self.client.get_timeout(), content_length))
             .body(part.into())
             .expect("Failed to build upload request");
 
@@ -526,6 +545,9 @@ impl B2Client {
         }
     }
 }
+
+#[cfg(test)]
+mod timeout_tests;
 
 #[cfg(test)]
 mod tests {

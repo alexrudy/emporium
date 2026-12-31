@@ -274,11 +274,14 @@ impl B2ApplicationKey {
 
         tcp.config_mut().connect_timeout = Some(crate::B2_DEFAULT_CONNECT_TIMEOUT);
 
-        let mut client = builder
-            .with_timeout(crate::B2_DEFAULT_TIMEOUT)
-            .build_service();
+        // The client's API timeout applies to requests made with the client, so the
+        // transport has none. The authorization request is made before there is a
+        // client, so it gets the same default timeout here.
+        let client = builder.without_timeout().build_service();
+        let mut authorizing =
+            api_client::timeout::TimeoutService::new(client.clone(), crate::B2_DEFAULT_TIMEOUT);
 
-        let auth = self.fetch_authorization(&mut client).await?;
+        let auth = self.fetch_authorization(&mut authorizing).await?;
         Ok(B2Client::from_client_and_authorization(client, auth, self))
     }
 
