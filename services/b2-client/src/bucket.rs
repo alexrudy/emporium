@@ -292,7 +292,8 @@ impl B2Client {
             .files
             .into_iter()
             .next()
-            .filter(|info| info.path() == name))
+            // Compared as strings: paths ignore a trailing slash, so `foo/` would equal `foo`.
+            .filter(|info| info.path().as_str() == name.as_str()))
     }
 }
 
@@ -539,6 +540,15 @@ mod tests {
     #[tokio::test]
     async fn metadata_is_not_found_when_only_longer_name_exists() {
         let fake = FakeBucket::new(vec![("foobar", 9)]);
+        let client = fake.client();
+
+        let error = client.metadata("test", "foo".into()).await.unwrap_err();
+        assert_eq!(error.kind(), StorageErrorKind::NotFound);
+    }
+
+    #[tokio::test]
+    async fn metadata_is_not_found_when_only_a_folder_marker_exists() {
+        let fake = FakeBucket::new(vec![("foo/", 0)]);
         let client = fake.client();
 
         let error = client.metadata("test", "foo".into()).await.unwrap_err();
