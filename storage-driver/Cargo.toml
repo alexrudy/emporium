@@ -13,9 +13,11 @@ http.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-error.workspace = true
+tempfile.workspace = true
 
 [dev-dependencies]
 static_assertions.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync"] }
 
 [lints]
 workspace = true

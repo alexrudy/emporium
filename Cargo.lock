@@ -2419,6 +2419,7 @@ dependencies = [
  "http",
  "jiff",
  "static_assertions",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-error",
