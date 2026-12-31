@@ -2494,6 +2494,7 @@ dependencies = [
  "hyperdriver",
  "indoc",
  "serde",
+ "serde_json",
  "thiserror",
  "tokio",
 ]

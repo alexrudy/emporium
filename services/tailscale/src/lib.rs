@@ -13,7 +13,9 @@ use camino::Utf8PathBuf;
 mod client;
 mod error;
 
-pub use self::client::{TailscaleClient, TailscaleConfiguration};
+pub use self::client::{
+    Device, TailscaleAPIError, TailscaleApiAuth, TailscaleClient, TailscaleConfiguration,
+};
 pub use self::error::TailscaleError;
 
 /// Result type using TailscaleError
