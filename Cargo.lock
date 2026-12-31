@@ -1491,7 +1491,9 @@ dependencies = [
  "hyperdriver",
  "percent-encoding",
  "serde",
+ "serde_json",
  "thiserror",
+ "tokio",
  "tracing",
  "url",
 ]
