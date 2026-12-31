@@ -73,6 +73,10 @@ where
     A: Authentication + Send + Sync + 'static,
 {
     /// Create a new API Client from a base URL and an authentication method
+    ///
+    /// The timeout is [`DEFAULT_TIMEOUT`], and [`ApiClient::set_timeout`] can change it
+    /// in either direction. The transport has no timeout of its own, so this
+    /// client's timeout is the only one.
     pub fn new(base: Uri, authentication: A) -> Self {
         let authentication = Arc::new(ArcSwap::new(Arc::new(authentication)));
         let timeout_layer = SharedTimeoutLayer::new(DEFAULT_TIMEOUT);
@@ -80,6 +84,7 @@ where
 
         let inner = hyperdriver::Client::build_tcp_http()
             .with_default_tls()
+            .without_timeout()
             .layer(timeout_layer)
             .layer(AuthenticationLayer::new(authentication.clone()))
             .build_service();
@@ -142,7 +147,8 @@ where
         self.inner.timeout.get()
     }
 
-    /// Set the client timeout
+    /// Set the client timeout, which applies to every request which doesn't
+    /// set its own with [`RequestBuilder::timeout`].
     pub fn set_timeout(&self, timeout: Duration) {
         self.inner.timeout.set(timeout)
     }
@@ -357,7 +363,10 @@ pub mod mock {
 #[cfg(test)]
 mod test {
 
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use self::response::ResponseExt as _;
+    use self::timeout::RequestTimeout;
 
     use super::*;
 
@@ -393,5 +402,146 @@ mod test {
 
         let response = client.get("").send().await.unwrap();
         assert_eq!(response.status(), http::StatusCode::OK);
+    }
+
+    /// A service which answers every request after `delay`.
+    fn answers_after(
+        delay: Duration,
+    ) -> impl tower::Service<
+        http::Request<Body>,
+        Response = http::Response<Body>,
+        Error = hyperdriver::client::Error,
+        Future = impl Future<Output = Result<http::Response<Body>, hyperdriver::client::Error>> + Send,
+    > + Clone
+    + Send
+    + Sync
+    + 'static {
+        tower::service_fn(move |_req: http::Request<Body>| async move {
+            tokio::time::sleep(delay).await;
+            Ok::<_, hyperdriver::client::Error>(http::Response::new(Body::empty()))
+        })
+    }
+
+    fn test_client<S>(inner: S) -> ApiClient<BearerAuth>
+    where
+        S: tower::Service<
+                http::Request<Body>,
+                Response = http::Response<Body>,
+                Error = hyperdriver::client::Error,
+            > + Clone
+            + Send
+            + Sync
+            + 'static,
+        S::Future: Send + 'static,
+    {
+        ApiClient::new_with_inner_service(
+            "http://example.test/".parse().unwrap(),
+            BearerAuth::new(Secret::from("secret garden")),
+            inner,
+        )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn request_timeout_can_outlast_the_client_timeout() {
+        let client = test_client(answers_after(Duration::from_secs(45)));
+
+        let response = client
+            .get("")
+            .timeout(Duration::from_secs(60))
+            .send()
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), http::StatusCode::OK);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn client_timeout_applies_to_requests_without_their_own() {
+        let client = test_client(answers_after(Duration::from_secs(45)));
+
+        let start = tokio::time::Instant::now();
+        let error = client.get("").send().await.unwrap_err();
+
+        assert!(matches!(error, hyperdriver::client::Error::RequestTimeout));
+        assert_eq!(start.elapsed(), DEFAULT_TIMEOUT);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn build_carries_the_request_timeout() {
+        let client = test_client(answers_after(Duration::ZERO));
+
+        let request = client
+            .get("")
+            .timeout(Duration::from_secs(60))
+            .build()
+            .unwrap();
+        let plain = client.get("").build().unwrap();
+
+        assert_eq!(
+            request.extensions().get::<RequestTimeout>(),
+            Some(&RequestTimeout(Duration::from_secs(60)))
+        );
+        assert_eq!(plain.extensions().get::<RequestTimeout>(), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn request_timeout_survives_a_retry() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let inner = tower::service_fn(move |_req: http::Request<Body>| {
+            let attempt = counter.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if attempt == 0 {
+                    // Fail at once, so that the request is retried.
+                    let mut response = http::Response::new(Body::empty());
+                    *response.status_mut() = http::StatusCode::SERVICE_UNAVAILABLE;
+                    return Ok(response);
+                }
+                tokio::time::sleep(Duration::from_secs(45)).await;
+                Ok::<_, hyperdriver::client::Error>(http::Response::new(Body::empty()))
+            }
+        });
+        let client = test_client(inner);
+
+        let request = client
+            .get("")
+            .timeout(Duration::from_secs(60))
+            .build()
+            .unwrap();
+        let response = client
+            .execute_with_retry(
+                request,
+                Backoff::with_max_attempts(Duration::from_secs(1), 1, 3),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), http::StatusCode::OK);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn new_client_timeout_is_not_capped_by_the_transport() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        // Accept connections, but never answer them.
+        tokio::spawn(async move {
+            let mut connections = Vec::new();
+            while let Ok((connection, _)) = listener.accept().await {
+                connections.push(connection);
+            }
+        });
+
+        let client = ApiClient::new_bearer_auth(
+            format!("http://{address}/").parse().unwrap(),
+            Secret::from("secret garden"),
+        );
+        client.set_timeout(Duration::from_secs(40));
+
+        let start = tokio::time::Instant::now();
+        let error = client.get("").send().await.unwrap_err();
+
+        assert!(matches!(error, hyperdriver::client::Error::RequestTimeout));
+        assert_eq!(start.elapsed(), Duration::from_secs(40));
     }
 }

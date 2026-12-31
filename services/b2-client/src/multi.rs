@@ -7,11 +7,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use api_client::DEFAULT_TIMEOUT;
 use api_client::timeout::{SharedDuration, SharedTimeoutLayer};
 use camino::Utf8Path;
 use dashmap::DashMap;
 use dashmap::mapref::entry::Entry;
+use tower::Layer as _;
 
 use hyperdriver::Body;
 use serde::{Deserialize, Serialize};
@@ -24,6 +24,7 @@ use crate::application::AuthenticationErrorKind;
 use crate::application::B2ApplicationKey;
 use crate::client::{B2Client, UploadSettings};
 
+use super::B2_DEFAULT_TIMEOUT;
 use super::B2_STORAGE_NAME;
 use super::B2_STORAGE_SCHEME;
 
@@ -74,11 +75,11 @@ impl B2MultiClient {
     /// the `Driver` trait, and can be used to access B2 across multiple keys. Authorization
     /// and re-authentication will be handled transparently.
     pub fn new(buckets: HashMap<Box<str>, B2ApplicationKey>) -> Self {
-        let timeout_layer = SharedTimeoutLayer::new(DEFAULT_TIMEOUT);
-        let timeout = timeout_layer.timeout().clone();
         B2MultiClient {
+            // Requests are timed out by the timeout shared with `set_timeout`, so the
+            // transport has none of its own.
             client: hyperdriver::Client::build_tcp_http()
-                .layer(timeout_layer)
+                .without_timeout()
                 .build_service(),
             buckets: Arc::new(
                 buckets
@@ -86,7 +87,7 @@ impl B2MultiClient {
                     .map(|(b, k)| (b, B2BucketStatus::Key(k)))
                     .collect(),
             ),
-            timeout,
+            timeout: SharedDuration::new(B2_DEFAULT_TIMEOUT),
             uploads: Default::default(),
         }
     }
@@ -99,7 +100,8 @@ impl B2MultiClient {
         self
     }
 
-    /// Set the client timeout.
+    /// Set the client timeout, for every bucket, including buckets which are already
+    /// authorized.
     pub fn set_timeout(&self, timeout: Duration) {
         self.timeout.set(timeout);
     }
@@ -108,7 +110,16 @@ impl B2MultiClient {
     async fn get_bucket_client(&self, bucket: &str) -> Result<B2Client, AuthenticationError> {
         let mut client = self.cached_bucket_client(bucket).await?;
         client.uploads = self.uploads.clone();
+        client.api_client().set_timeout(self.timeout.get());
         Ok(client)
+    }
+
+    /// A service for authorization requests, which have no client of their own yet.
+    fn authorizing_client(
+        &self,
+    ) -> api_client::timeout::TimeoutService<hyperdriver::client::SharedClientService<Body, Body>>
+    {
+        SharedTimeoutLayer::from(self.timeout.clone()).layer(self.client.clone())
     }
 
     async fn cached_bucket_client(&self, bucket: &str) -> Result<B2Client, AuthenticationError> {
@@ -119,7 +130,8 @@ impl B2MultiClient {
                 B2BucketStatus::Key(key) => {
                     let client = B2Client::from_client_and_authorization(
                         self.client.clone(),
-                        key.fetch_authorization(&mut self.client.clone()).await?,
+                        key.fetch_authorization(&mut self.authorizing_client())
+                            .await?,
                         key.clone(),
                     );
 
@@ -218,5 +230,36 @@ mod tests {
             .unwrap_err();
 
         assert_eq!(error.kind(), StorageErrorKind::NotFound);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn set_timeout_applies_to_buckets_which_are_already_authorized() {
+        let service = tower::service_fn(|_req: http::Request<Body>| async {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            Ok::<_, hyperdriver::client::Error>(http::Response::new(Body::empty()))
+        });
+        let client = B2Client::from_client_and_authorization(
+            hyperdriver::service::SharedService::new(service),
+            B2Authorization::test(),
+            B2ApplicationKey::test(),
+        );
+        let multi = B2MultiClient::new(HashMap::new());
+        multi
+            .buckets
+            .insert("b".into(), B2BucketStatus::Authorized(client));
+
+        // Longer than the five second response.
+        multi.set_timeout(Duration::from_secs(10));
+        let bucket = multi.get_bucket_client("b").await.unwrap();
+        bucket.api_client().get("").send().await.unwrap();
+
+        // Shorter than the response, for the same bucket client.
+        multi.set_timeout(Duration::from_secs(1));
+        let bucket = multi.get_bucket_client("b").await.unwrap();
+        let start = tokio::time::Instant::now();
+        let error = bucket.api_client().get("").send().await.unwrap_err();
+
+        assert!(matches!(error, hyperdriver::client::Error::RequestTimeout));
+        assert_eq!(start.elapsed(), Duration::from_secs(1));
     }
 }

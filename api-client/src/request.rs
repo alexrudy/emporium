@@ -10,6 +10,7 @@ use tower::ServiceExt as _;
 
 use crate::basic_auth;
 use crate::error::Error;
+use crate::timeout::RequestTimeout;
 
 use crate::uri::UriExtension;
 use crate::{ApiClient, response::Response};
@@ -173,7 +174,12 @@ impl RequestBuilder {
         Ok(self)
     }
 
-    /// Set the timeout for the request
+    /// Set the timeout for the request.
+    ///
+    /// This replaces the client's timeout for this request, so it can be longer
+    /// or shorter. It is carried in the request's extensions as a
+    /// [`RequestTimeout`], so it also applies to a request made with
+    /// [`RequestBuilder::build`] and sent with the client later, including on retries.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
         self
@@ -204,15 +210,17 @@ impl RequestBuilder {
 
     /// Send the request and return the response
     pub async fn send(self) -> Result<Response, hyperdriver::client::Error> {
-        let req = self
-            .req
-            .body(self.body.unwrap_or_else(Body::empty))
-            .expect("valid request");
+        // The client's service applies the timeout from the request's extensions. The
+        // timeout is also applied here, for the same duration, so that it still holds
+        // for a service which doesn't apply it.
+        let timeout = self.timeout;
+        let client = self.client.clone();
+        let req = self.build().expect("valid request");
 
         let parts = req.parts();
-        let future = self.client.oneshot(req);
+        let future = client.oneshot(req);
 
-        if let Some(timeout) = self.timeout {
+        if let Some(timeout) = timeout {
             match tokio::time::timeout(timeout, future).await {
                 Ok(res) => Ok(res.map(|response| Response::new(parts, response))?),
                 Err(_) => Err(hyperdriver::client::Error::RequestTimeout),
@@ -226,6 +234,10 @@ impl RequestBuilder {
 
     /// Build the request
     pub fn build(self) -> Result<http::Request<Body>, http::Error> {
-        self.req.body(self.body.unwrap_or_else(Body::empty))
+        let mut builder = self.req;
+        if let Some(timeout) = self.timeout {
+            builder = builder.extension(RequestTimeout(timeout));
+        }
+        builder.body(self.body.unwrap_or_else(Body::empty))
     }
 }
