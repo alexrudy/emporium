@@ -257,20 +257,18 @@ impl Driver for B2Client {
             .await
             .map_err(B2RequestError::unwrap_arc)?;
 
-        let mut infos =
-            auth!(self.b2_list_file_names(bucket.id(), Some(remote.to_string()), None)).await?;
-
-        if infos.len() != 1 {
-            return Err(StorageError::new(
-                B2_STORAGE_NAME,
-                StorageErrorKind::NotFound,
-                std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    format!("{} files found with name {remote}", infos.len()),
-                ),
-            ));
-        }
-        let info = infos.pop().unwrap();
+        let info = auth!(self.b2_get_file_info_by_name(bucket.id(), remote))
+            .await?
+            .ok_or_else(|| {
+                StorageError::new(
+                    B2_STORAGE_NAME,
+                    StorageErrorKind::NotFound,
+                    std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        format!("no file named {remote}"),
+                    ),
+                )
+            })?;
         Ok(info.into())
     }
 
