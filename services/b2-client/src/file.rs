@@ -263,14 +263,16 @@ impl B2Client {
             let page = auth!(self.b2_list_file_versions(bucket, name, start)).await?;
 
             for version in page.files {
-                if version.file_name.as_path() != name {
+                // Compared as strings: paths ignore a trailing slash, so `foo/` would
+                // equal `foo`.
+                if version.file_name.as_str() != name.as_str() {
                     return Ok(versions);
                 }
                 versions.push(version);
             }
 
             match (page.next_file_name, page.next_file_id) {
-                (Some(next_name), Some(next_id)) if next_name.as_path() == name => {
+                (Some(next_name), Some(next_id)) if next_name.as_str() == name.as_str() => {
                     next = Some((next_name, next_id));
                 }
                 _ => return Ok(versions),
@@ -699,6 +701,23 @@ mod tests {
         );
         // The first page holds `foo` and the folder, and the listing stops there.
         assert_eq!(mock.requests_to("b2_list_file_versions").len(), 1);
+    }
+
+    /// Some tools upload an empty `foo/` to stand for a folder. It isn't a version of `foo`.
+    #[tokio::test(start_paused = true)]
+    async fn folder_marker_is_another_file() {
+        let mock = Mock::new();
+        upload(&mock, "foo/");
+
+        let client = new_client(&mock);
+        client.delete("b", "foo".into()).await.unwrap();
+        let error = client.hide_file("b", "foo".into()).await.unwrap_err();
+        assert_eq!(error.kind(), StorageErrorKind::NotFound);
+
+        let mock = mock.lock().unwrap();
+        assert_eq!(mock.remaining(), ["foo/ upload"]);
+        assert!(mock.requests_to("b2_delete_file_version").is_empty());
+        assert!(mock.requests_to("b2_hide_file").is_empty());
     }
 
     #[tokio::test(start_paused = true)]
