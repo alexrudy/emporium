@@ -273,20 +273,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bookshelf"
-version = "0.11.0"
-dependencies = [
- "camino",
- "futures",
- "jiff",
- "serde",
- "storage",
- "thiserror",
- "tokio",
- "tracing",
-]
-
-[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

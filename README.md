@@ -19,7 +19,6 @@ Rust clients for various services and APIs
 |------------------------------------|----------------------------------------------------------------------------------|
 | [`storage`](storage)               | Unified storage backends (local, memory, B2, 1Password) built on `storage-driver` |
 | [`storage-driver`](storage-driver) | Traits that storage drivers implement to plug into the `storage` crate           |
-| [`bookshelf`](bookshelf)           | Manage date-indexed collections of objects in cloud storage, with expiration     |
 
 ## Building blocks
 
