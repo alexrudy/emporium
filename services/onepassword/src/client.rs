@@ -122,11 +122,22 @@ impl From<ApiClient<OnePasswordApiAuthentication>> for OnePassword {
     }
 }
 
+/// Build an equality filter (`attribute eq "value"`) for the Connect API's SCIM-style query
+/// language.
+///
+/// The value is escaped as a JSON string, so a backslash or double quote in a title can't end
+/// the string early and change the rest of the filter. This is the usual SCIM/JSON rule; it
+/// hasn't been checked against a real Connect server.
+pub(crate) fn eq_filter(attribute: &str, value: &str) -> String {
+    let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("{attribute} eq \"{escaped}\"")
+}
+
 impl OnePassword {
     /// Get a vault by name
     #[tracing::instrument(level = "debug", skip(self))]
     pub async fn get_vault(&self, name: &str) -> Result<Vault, OnePasswordError> {
-        let query = format!("name eq \"{name}\"");
+        let query = eq_filter("name", name);
         tracing::trace!("Searching for vaults with query: {query}");
         let response = self
             .client
@@ -174,5 +185,19 @@ impl OnePassowrdResponse for api_client::response::Response {
         self.json()
             .await
             .map_err(|err| OnePasswordError::Request(api_client::Error::ResponseBody(err)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::eq_filter;
+
+    #[test]
+    fn filter_escapes_backslash_and_quote() {
+        assert_eq!(eq_filter("title", "plain"), r#"title eq "plain""#);
+        assert_eq!(
+            eq_filter("title", r#"say "hi" \ bye"#),
+            r#"title eq "say \"hi\" \\ bye""#
+        );
     }
 }

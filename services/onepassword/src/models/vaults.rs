@@ -5,7 +5,9 @@ use std::ops::Deref;
 use api_client::ApiClient;
 use serde::Deserialize;
 
-use crate::client::{Kind, OnePassowrdResponse, OnePasswordApiAuthentication, OnePasswordError};
+use crate::client::{
+    Kind, OnePassowrdResponse, OnePasswordApiAuthentication, OnePasswordError, eq_filter,
+};
 
 use super::items::{Category, Item, ItemID, ItemInfo};
 
@@ -67,7 +69,7 @@ impl Vault {
         &self,
         name: &str,
     ) -> Result<Vec<ItemSummary>, OnePasswordError> {
-        let query = format!("title eq \"{name}\"");
+        let query = eq_filter("title", name);
 
         let response = self
             .client
@@ -81,7 +83,7 @@ impl Vault {
 
     /// Look for an item in the vault by name.
     pub async fn get_item_by_name(&self, name: &str) -> Result<Item, OnePasswordError> {
-        let query = format!("title eq \"{name}\"");
+        let query = eq_filter("title", name);
 
         let response = self
             .client

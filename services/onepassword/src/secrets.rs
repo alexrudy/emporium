@@ -101,6 +101,8 @@ impl<'s> SecretReference<'s> {
         }
 
         let vault = url.host_str().ok_or(InvalidSecretUrl::MissingVault)?;
+        let vault =
+            percent_decode(vault).map_err(|_| InvalidSecretUrl::Utf8Error { field: "vault" })?;
 
         let mut segments = url
             .path_segments()
@@ -119,7 +121,7 @@ impl<'s> SecretReference<'s> {
         tracing::trace!(%vault, %item, section=%section.as_deref().unwrap_or("-"), %field, "Decoded op:// URL");
 
         Ok(Self {
-            vault: vault.into(),
+            vault,
             item,
             section,
             field,
@@ -177,24 +179,51 @@ impl SecretManager {
         reference: &SecretReference<'_>,
         url: &Url,
     ) -> Result<Secret, SecretsError> {
-        if let Some(section) = &reference.section {
-            self.get_by_section_field(&reference.item, section, &reference.field)
-                .await
-        } else {
-            self.get_by_field(&reference.item, &reference.field).await
+        let lookup: Result<Secret, SecretsErrorKind> = async {
+            self.check_vault(&reference.vault)?;
+
+            if let Some(section) = &reference.section {
+                self.get_by_section_field(&reference.item, section, &reference.field)
+                    .await
+            } else {
+                self.get_by_field(&reference.item, &reference.field).await
+            }
         }
-        .map_err(|error| SecretsError {
+        .await;
+
+        lookup.map_err(|error| SecretsError {
             kind: Box::new(error),
             url: url.clone(),
         })
     }
 
+    /// Check that a reference's vault is the one this manager was built for. The vault may be
+    /// named by its name (ASCII case-insensitive, as the `op` CLI does) or by its exact ID.
+    fn check_vault(&self, requested: &str) -> Result<(), SecretsErrorKind> {
+        let configured = self.client.name();
+        if requested.eq_ignore_ascii_case(configured) || requested == &*self.client.id {
+            Ok(())
+        } else {
+            Err(SecretsErrorKind::VaultMismatch {
+                requested: requested.into(),
+                configured: configured.into(),
+            })
+        }
+    }
+
     async fn get_item(&self, name: &str) -> Result<Item, OnePasswordError> {
         let mut items = self.client.get_items_by_name(name).await?;
         items.retain(|item| item.category.is_secret());
-        let summary = items
-            .pop()
-            .ok_or_else(|| OnePasswordError::NotFound(Kind::Item, format!("{name} as secret")))?;
+        let summary = match items.as_slice() {
+            [] => {
+                return Err(OnePasswordError::NotFound(
+                    Kind::Item,
+                    format!("{name} as secret"),
+                ));
+            }
+            [summary] => summary,
+            _ => return Err(OnePasswordError::MultipleFound(Kind::Item, name.into())),
+        };
 
         self.client.get_item(&summary.id).await
     }
@@ -279,6 +308,17 @@ pub enum SecretsErrorKind {
     #[error("Invalid URL {0}")]
     InvalidUrl(InvalidSecretUrl),
 
+    /// The reference names a vault other than the one this secret manager is configured for.
+    #[error(
+        "Reference names vault {requested}, but the secret manager is configured for vault {configured}"
+    )]
+    VaultMismatch {
+        /// The vault named in the reference
+        requested: String,
+        /// The vault this secret manager was configured with
+        configured: String,
+    },
+
     /// There was an error from the 1Passwort Client
     #[error(transparent)]
     OnePassword(#[from] OnePasswordError),
@@ -302,5 +342,142 @@ impl SecretsError {
     /// URL of this secret
     pub fn url(&self) -> &Url {
         &self.url
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use api_client::{ApiClient, mock::MockService};
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::client::OnePasswordApiAuthentication;
+    use crate::models::vaults::{Vault, VaultSummary};
+
+    const VAULT_ID: &str = "vault-id-123";
+
+    /// A secret manager whose vault has the given name, answering requests from `mock`.
+    fn manager(vault_name: &str, mock: MockService) -> SecretManager {
+        let base: http::Uri = "http://localhost".parse().unwrap();
+        let client = ApiClient::new_with_inner_service(
+            base,
+            OnePasswordApiAuthentication::new("token".into()),
+            mock,
+        );
+        let summary = VaultSummary {
+            id: VAULT_ID.into(),
+            name: vault_name.into(),
+        };
+        SecretManager::from(Vault::new(summary, client))
+    }
+
+    fn item_summary(id: &str, category: &str, title: &str) -> Value {
+        json!({ "id": id, "title": title, "category": category })
+    }
+
+    /// The full item, with one concealed field whose value identifies the item.
+    fn item(id: &str) -> Value {
+        json!({
+            "id": id,
+            "title": "db",
+            "category": "LOGIN",
+            "vault": { "id": VAULT_ID },
+            "fields": [{
+                "id": "pw",
+                "type": "CONCEALED",
+                "label": "password",
+                "value": format!("secret-of-{id}"),
+            }],
+        })
+    }
+
+    /// A mock where the vault's item list is `summaries`, and each full item is served by id.
+    fn mock_items(summaries: Value, items: &[&str]) -> MockService {
+        let mut mock = MockService::new();
+        mock.add(
+            &format!("/v1/vaults/{VAULT_ID}/items"),
+            http::StatusCode::OK,
+            http::HeaderMap::new(),
+            serde_json::to_vec(&summaries).unwrap(),
+        );
+        for id in items {
+            mock.add(
+                &format!("/v1/vaults/{VAULT_ID}/items/{id}"),
+                http::StatusCode::OK,
+                http::HeaderMap::new(),
+                serde_json::to_vec(&item(id)).unwrap(),
+            );
+        }
+        mock
+    }
+
+    fn url(text: &str) -> Url {
+        Url::parse(text).unwrap()
+    }
+
+    #[tokio::test]
+    async fn reference_vault_matches_by_name_case_insensitively_or_by_id() {
+        let summaries = json!([item_summary("item-1", "LOGIN", "db")]);
+        let manager = manager("Team Vault", mock_items(summaries, &["item-1"]));
+
+        for text in [
+            "op://Team%20Vault/db/password",
+            "op://team%20vault/db/password",
+            "op://TEAM%20VAULT/db/password",
+            "op://vault-id-123/db/password",
+        ] {
+            let secret = manager.get(url(text)).await.unwrap_or_else(|error| {
+                panic!("{text} should resolve, got {error}");
+            });
+            assert_eq!(secret.revealed(), "secret-of-item-1", "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn reference_to_another_vault_is_an_error_and_sends_no_request() {
+        // The mock has no responses configured, so any request would panic.
+        let manager = manager("Team Vault", MockService::new());
+
+        for text in ["op://Other/db/password", "op://VAULT-ID-123/db/password"] {
+            let error = manager.get(url(text)).await.unwrap_err();
+            match error.kind() {
+                SecretsErrorKind::VaultMismatch {
+                    requested,
+                    configured,
+                } => {
+                    assert_eq!(configured, "Team Vault");
+                    assert!(text.contains(requested.as_str()), "{text} vs {requested}");
+                }
+                other => panic!("{text}: expected VaultMismatch, got {other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn duplicate_secret_titles_are_an_error() {
+        let summaries = json!([
+            item_summary("item-a", "LOGIN", "db"),
+            item_summary("item-b", "API_CREDENTIAL", "db"),
+        ]);
+        let manager = manager("Team Vault", mock_items(summaries, &[]));
+
+        let error = manager.get_by_name("db").await.unwrap_err();
+        assert!(
+            matches!(error, OnePasswordError::MultipleFound(Kind::Item, ref name) if name == "db"),
+            "expected MultipleFound, got {error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn one_secret_and_one_non_secret_with_the_same_title_resolves_to_the_secret() {
+        let summaries = json!([
+            item_summary("note", "PASSWORD", "db"),
+            item_summary("item-1", "LOGIN", "db"),
+        ]);
+        // Only the secret item is fetched; the non-secret one is filtered out first.
+        let manager = manager("Team Vault", mock_items(summaries, &["item-1"]));
+
+        let secret = manager.get_by_name("db").await.unwrap();
+        assert_eq!(secret.revealed(), "secret-of-item-1");
     }
 }
