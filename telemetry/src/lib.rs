@@ -42,7 +42,12 @@ use serde::{Deserialize, Serialize};
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_appender::rolling::{RollingFileAppender, Rotation as AppenderRotation};
 use tracing_subscriber::{
-    EnvFilter, Layer, filter::filter_fn, layer::SubscriberExt, util::SubscriberInitExt,
+    EnvFilter, Layer,
+    field::RecordFields,
+    filter::filter_fn,
+    fmt::format::{DefaultFields, FormatFields, Writer},
+    layer::SubscriberExt,
+    util::SubscriberInitExt,
 };
 
 #[cfg(feature = "axum")]
@@ -293,6 +298,30 @@ impl std::fmt::Debug for TracingGuard {
     }
 }
 
+/// Field formatting for the file layer.
+///
+/// The console and file `fmt` layers both store the formatted fields of a span in
+/// its extensions, keyed by the formatter's type. Using a distinct type here keeps
+/// the file layer from reusing the fields which the console has already coloured.
+#[derive(Default)]
+pub struct FileFields(DefaultFields);
+
+impl std::fmt::Debug for FileFields {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FileFields").finish_non_exhaustive()
+    }
+}
+
+impl<'writer> FormatFields<'writer> for FileFields {
+    fn format_fields<R: RecordFields>(
+        &self,
+        writer: Writer<'writer>,
+        fields: R,
+    ) -> std::fmt::Result {
+        self.0.format_fields(writer, fields)
+    }
+}
+
 /// Whether an event may be recorded at all, whatever the configured filters say.
 ///
 /// `toasty` writes whole database rows, keys and other secrets included, at `TRACE`.
@@ -353,6 +382,7 @@ impl TracingConfig {
                 guard = Some(worker);
                 Some(
                     tracing_subscriber::fmt::layer()
+                        .fmt_fields(FileFields::default())
                         .with_writer(writer)
                         .with_ansi(file.ansi)
                         .with_filter(filter),
@@ -510,5 +540,58 @@ mod tests {
         drop(guard);
         let content = std::fs::read_to_string(dir.path().join("t.log")).unwrap();
         assert!(content.contains("hello file"));
+    }
+
+    #[test]
+    fn file_fields_are_not_coloured_by_console() {
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone, Default)]
+        struct Buffer(Arc<Mutex<Vec<u8>>>);
+
+        impl std::io::Write for Buffer {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let console = Buffer::default();
+        let file = Buffer::default();
+        // The same layers as `init`: coloured console output first, then a plain file.
+        let subscriber = tracing_subscriber::registry()
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_ansi(true)
+                    .with_writer({
+                        let console = console.clone();
+                        move || console.clone()
+                    }),
+            )
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .fmt_fields(FileFields::default())
+                    .with_ansi(false)
+                    .with_writer({
+                        let file = file.clone();
+                        move || file.clone()
+                    }),
+            );
+
+        tracing::subscriber::with_default(subscriber, || {
+            let span = tracing::info_span!("request", id = 5);
+            let _entered = span.enter();
+            tracing::info!("hi");
+        });
+
+        let console = String::from_utf8(console.0.lock().unwrap().clone()).unwrap();
+        let file = String::from_utf8(file.0.lock().unwrap().clone()).unwrap();
+        assert!(console.contains('\u{1b}'), "console: {console:?}");
+        assert!(file.contains("request{id=5}: "), "file: {file:?}");
+        assert!(!file.contains('\u{1b}'), "file: {file:?}");
     }
 }
