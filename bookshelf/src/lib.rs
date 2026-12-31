@@ -2,7 +2,10 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use camino::{Utf8Path, Utf8PathBuf};
@@ -36,12 +39,26 @@ pub enum Error {
 
 /// A set of volume objects that share a common prefix, storage
 /// and bucket.
+///
+/// Clones share a cache of the volumes in storage. `join` and `with_prefix`
+/// start a new cache, since the volumes depend on the prefix, but keep the
+/// same change counter, so a change made through one bookshelf is seen by the
+/// others.
 #[derive(Debug, Clone)]
 pub struct Bookshelf {
     storage: Storage,
     bucket: String,
     prefix: Option<Utf8PathBuf>,
-    volumes: Arc<Mutex<Option<Vec<Volume>>>>,
+    /// Incremented whenever a change is made through this family of bookshelves.
+    generation: Arc<AtomicU64>,
+    volumes: Arc<Mutex<Option<CachedVolumes>>>,
+}
+
+/// A listing of the volumes in storage, and the generation it was started at.
+#[derive(Debug)]
+struct CachedVolumes {
+    generation: u64,
+    volumes: Vec<Volume>,
 }
 
 impl Bookshelf {
@@ -51,23 +68,30 @@ impl Bookshelf {
             storage,
             bucket,
             prefix,
+            generation: Arc::new(AtomicU64::new(0)),
             volumes: Arc::new(Mutex::new(None)),
         }
     }
 
     /// Set the prefix for the bookshelf.
+    ///
+    /// The result has its own cache, and shares the change counter with this bookshelf.
     pub fn with_prefix(mut self, prefix: Utf8PathBuf) -> Self {
         self.prefix = Some(prefix);
+        self.volumes = Arc::new(Mutex::new(None));
         self
     }
 
     /// Join a path to the prefix of the bookshelf.
+    ///
+    /// The result has its own cache, and shares the change counter with this bookshelf.
     pub fn join<P: AsRef<Utf8Path>>(mut self, path: P) -> Self {
         if let Some(prefix) = self.prefix.as_mut() {
             prefix.push(path);
         } else {
             self.prefix = Some(path.as_ref().to_owned());
         }
+        self.volumes = Arc::new(Mutex::new(None));
         self
     }
 
@@ -86,16 +110,38 @@ impl Bookshelf {
         self.prefix.as_deref()
     }
 
-    fn clear_volume_cache(&self) {
-        let mut volumes = self.volumes.lock().unwrap();
-        *volumes = None;
+    /// Discard the cached listing, so that the next lookup lists storage again.
+    ///
+    /// Changes made through bookshelves sharing this one's change counter are
+    /// already tracked, so this is for changes made by another process, or
+    /// directly through [`Storage`]. Volumes, books and entries which are
+    /// already held are snapshots, and are not updated.
+    pub fn refresh(&self) {
+        // Bumping the counter also stops a listing which is still in flight from
+        // being cached as current, since it started before this change.
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        *self.volumes.lock().unwrap() = None;
     }
 
     /// List all volumes in the bookshelf.
+    ///
+    /// The listing is cached, and reused until a change is made through a
+    /// bookshelf sharing this one's change counter. Changes made by another
+    /// process, or directly through [`Storage`], are only seen after
+    /// [`Bookshelf::refresh`].
+    ///
+    /// The returned volumes are snapshots: volumes, books and entries which are
+    /// already held are not updated by later changes. Call `list` or
+    /// [`Bookshelf::volume`] again to see them.
     pub async fn list(&self) -> Result<Vec<Volume>, Error> {
+        // Read the counter before listing storage. A change made while the
+        // listing is in flight then leaves this result stale, rather than
+        // cached as current.
+        let generation = self.generation.load(Ordering::SeqCst);
         {
-            if let Some(volumes) = self.volumes.lock().unwrap().as_ref() {
-                return Ok(volumes.clone());
+            let cache = self.volumes.lock().unwrap();
+            if let Some(cached) = cache.as_ref().filter(|c| c.generation == generation) {
+                return Ok(cached.volumes.clone());
             }
         }
 
@@ -110,8 +156,14 @@ impl Bookshelf {
         let shelves = self.process_list(list.as_slice())?;
 
         {
-            let mut volumes = self.volumes.lock().unwrap();
-            *volumes = Some(shelves.clone());
+            let mut cache = self.volumes.lock().unwrap();
+            // Keep a newer listing which finished first.
+            if cache.as_ref().is_none_or(|c| c.generation < generation) {
+                *cache = Some(CachedVolumes {
+                    generation,
+                    volumes: shelves.clone(),
+                });
+            }
         }
 
         Ok(shelves)
@@ -173,6 +225,7 @@ impl Bookshelf {
                     self.storage.clone(),
                     self.bucket.clone(),
                     self.prefix.clone(),
+                    self.generation.clone(),
                     name,
                     paths,
                 )
@@ -181,6 +234,10 @@ impl Bookshelf {
     }
 
     /// Get a volume by name, creating it if it does not exist.
+    ///
+    /// The volume is a snapshot of the listing from [`Bookshelf::list`]. A
+    /// volume which does not exist yet is returned empty. It is only listed
+    /// once something is uploaded to it through a volume or book.
     #[instrument(level="debug", skip(self), fields(bucket = %self.bucket, prefix = ?self.prefix))]
     pub async fn volume(&self, name: &str) -> Result<Volume, Error> {
         //TODO: Don't list all volumes, just check if the volume exists.
@@ -190,16 +247,29 @@ impl Bookshelf {
             .into_iter()
             .find(|s| s.name() == name)
             .unwrap_or_else(|| {
-                self.clear_volume_cache();
                 tracing::trace!("Creating new bookshelf: {}", name);
                 Volume::new(
                     self.storage.clone(),
                     self.bucket.clone(),
                     self.prefix.clone(),
+                    self.generation.clone(),
                     name.into(),
                     BTreeMap::new(),
                 )
             }))
+    }
+}
+
+/// Records a change to storage when dropped.
+///
+/// It is created before an operation starts, so a change is recorded even if
+/// the operation fails, or is dropped part way through after some of it has
+/// been made.
+struct ChangeGuard(Arc<AtomicU64>);
+
+impl Drop for ChangeGuard {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -208,6 +278,9 @@ struct VolumeConfig {
     storage: Storage,
     bucket: String,
     prefix: Option<Utf8PathBuf>,
+    /// The bookshelves' change counter. This is shared with them, rather than
+    /// the cache, so that a volume does not keep the cache alive.
+    generation: Arc<AtomicU64>,
 }
 
 impl PartialEq for VolumeConfig {
@@ -254,6 +327,7 @@ impl Volume {
         storage: Storage,
         bucket: String,
         prefix: Option<Utf8PathBuf>,
+        generation: Arc<AtomicU64>,
         name: Utf8PathBuf,
         paths: Paths,
     ) -> Self {
@@ -261,6 +335,7 @@ impl Volume {
             storage,
             bucket,
             prefix,
+            generation,
         };
 
         let inner = InnerVolume::new(config, paths, name);
@@ -268,6 +343,12 @@ impl Volume {
         Self {
             inner: Arc::new(inner),
         }
+    }
+
+    /// Start recording a change to this volume's storage. The change is
+    /// recorded when the returned guard is dropped.
+    fn record_change(&self) -> ChangeGuard {
+        ChangeGuard(self.inner.config.generation.clone())
     }
 
     /// List all epochs in the volume.
@@ -287,6 +368,9 @@ impl Volume {
 
     /// Inner storage driver, which can be used to perform arbitrary
     /// operations on the underlying storage backend.
+    ///
+    /// Changes made directly through this are not tracked by the bookshelves,
+    /// so call [`Bookshelf::refresh`] after making them.
     pub fn storage(&self) -> &Storage {
         &self.inner.config.storage
     }
@@ -398,6 +482,7 @@ impl Book {
 
     /// Delete all artifacts in the book.
     pub async fn delete(&self) -> Result<(), Error> {
+        let _change = self.volume.record_change();
         let paths = self
             .volume
             .paths()
@@ -476,6 +561,7 @@ impl Entry {
     where
         R: io::AsyncBufRead + Unpin + Send + Sync + 's,
     {
+        let _change = self.volume.record_change();
         let remote = self.path();
 
         self.volume
@@ -487,6 +573,7 @@ impl Entry {
 
     /// Upload the artifact from a file.
     pub async fn upload_file(&self, source: &Utf8Path) -> Result<(), Error> {
+        let _change = self.volume.record_change();
         let remote = self.path();
 
         self.volume
@@ -498,6 +585,7 @@ impl Entry {
 
     /// Delete the artifact from cloud storage.
     pub async fn delete(&self) -> Result<(), Error> {
+        let _change = self.volume.record_change();
         let remote = self.path();
 
         self.volume
@@ -512,9 +600,13 @@ impl Entry {
 mod test {
     use super::*;
 
+    use futures::FutureExt;
     use jiff::civil::date;
     use std::collections::BTreeSet;
-    use storage::MemoryStorage;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+    use storage::{Driver, MemoryStorage, Metadata, StorageError, StorageErrorKind};
+    use storage_driver::{Reader, Writer};
+    use tokio::sync::oneshot;
 
     macro_rules! epoch {
         ($year:tt / $month:tt / $day:tt) => {
@@ -669,5 +761,441 @@ mod test {
 
         shelf.entry("foo").delete().await.unwrap();
         assert!(storage.list(bucket, None).await.unwrap().is_empty());
+    }
+
+    /// Holds a listing open. `entered` is sent once the listing has taken its
+    /// snapshot of storage, and the listing returns that snapshot once
+    /// `release` is sent.
+    #[derive(Debug)]
+    struct Gate {
+        entered: oneshot::Sender<()>,
+        release: oneshot::Receiver<()>,
+    }
+
+    /// Controls for a [`TestDriver`], shared with the test.
+    #[derive(Debug, Default)]
+    struct Control {
+        lists: AtomicUsize,
+        gate: Mutex<Option<Gate>>,
+        fail_deletes: AtomicBool,
+        hang_deletes: AtomicBool,
+    }
+
+    /// Storage driver backed by [`MemoryStorage`], which counts listings and can
+    /// hold one open, or make deletes fail or hang.
+    #[derive(Debug)]
+    struct TestDriver {
+        memory: MemoryStorage,
+        control: Arc<Control>,
+    }
+
+    #[async_trait::async_trait]
+    impl Driver for TestDriver {
+        fn name(&self) -> &'static str {
+            "test"
+        }
+
+        fn scheme(&self) -> &str {
+            "test"
+        }
+
+        async fn delete(&self, bucket: &str, remote: &Utf8Path) -> Result<(), StorageError> {
+            // The file is removed before any failure or hang, so that a failed
+            // or dropped delete has still changed storage.
+            self.memory.delete(bucket, remote).await?;
+            if self.control.fail_deletes.load(Ordering::SeqCst) {
+                return Err(StorageError::builder(
+                    "test",
+                    StorageErrorKind::Io,
+                    std::io::Error::other("injected failure"),
+                )
+                .bucket(bucket)
+                .build());
+            }
+            if self.control.hang_deletes.load(Ordering::SeqCst) {
+                std::future::pending::<()>().await;
+            }
+            Ok(())
+        }
+
+        async fn metadata(
+            &self,
+            bucket: &str,
+            remote: &Utf8Path,
+        ) -> Result<Metadata, StorageError> {
+            self.memory.metadata(bucket, remote).await
+        }
+
+        async fn upload(
+            &self,
+            bucket: &str,
+            remote: &Utf8Path,
+            reader: &mut Reader<'_>,
+        ) -> Result<(), StorageError> {
+            self.memory.upload(bucket, remote, reader).await
+        }
+
+        async fn download(
+            &self,
+            bucket: &str,
+            remote: &Utf8Path,
+            writer: &mut Writer<'_>,
+        ) -> Result<(), StorageError> {
+            self.memory.download(bucket, remote, writer).await
+        }
+
+        async fn list(
+            &self,
+            bucket: &str,
+            prefix: Option<&Utf8Path>,
+        ) -> Result<Vec<String>, StorageError> {
+            self.control.lists.fetch_add(1, Ordering::SeqCst);
+            let listing = self.memory.list(bucket, prefix).await?;
+            let gate = self.control.gate.lock().unwrap().take();
+            if let Some(Gate { entered, release }) = gate {
+                let _ = entered.send(());
+                let _ = release.await;
+            }
+            Ok(listing)
+        }
+    }
+
+    const BUCKET: &str = "bucket";
+
+    /// Storage with a [`TestDriver`] and an empty bucket.
+    fn test_storage() -> (Storage, Arc<Control>) {
+        let control = Arc::new(Control::default());
+        let driver = TestDriver {
+            memory: MemoryStorage::with_buckets(&[BUCKET]),
+            control: control.clone(),
+        };
+        (Storage::new(driver), control)
+    }
+
+    /// Store a file directly in storage, bypassing any bookshelf.
+    async fn put(storage: &Storage, remote: &str) {
+        let mut reader = std::io::Cursor::new("data");
+        storage
+            .upload(BUCKET, Utf8Path::new(remote), &mut reader)
+            .await
+            .unwrap();
+    }
+
+    /// Upload a file to a book through a bookshelf, which records the change.
+    async fn upload(shelf: &Bookshelf, volume: &str, epoch: Epoch, file: &str) {
+        let mut body = tokio::io::BufReader::new(&b"data"[..]);
+        shelf
+            .volume(volume)
+            .await
+            .unwrap()
+            .book(epoch)
+            .entry(file)
+            .upload(&mut body)
+            .await
+            .unwrap();
+    }
+
+    fn names(volumes: &[Volume]) -> Vec<String> {
+        volumes.iter().map(|v| v.name().to_string()).collect()
+    }
+
+    async fn latest(shelf: &Bookshelf, name: &str) -> Option<Epoch> {
+        shelf
+            .volume(name)
+            .await
+            .unwrap()
+            .latest()
+            .map(|book| book.epoch())
+    }
+
+    /// A bookshelf with no prefix over storage with volumes `a/v1` (books on
+    /// 2020-01-01 and 2020-01-02) and `b/v2` (a book on 2020-01-01).
+    async fn two_volumes() -> (Bookshelf, Storage, Arc<Control>) {
+        let (storage, control) = test_storage();
+        put(&storage, "a/v1/20200101/file").await;
+        put(&storage, "a/v1/20200102/file").await;
+        put(&storage, "b/v2/20200101/file").await;
+        let shelf = Bookshelf::new(storage.clone(), BUCKET.to_string(), None);
+        (shelf, storage, control)
+    }
+
+    #[tokio::test]
+    async fn joined_and_prefixed_clones_list_their_own_prefix() {
+        let (shelf, _, _) = two_volumes().await;
+        assert_eq!(names(&shelf.list().await.unwrap()), ["a/v1", "b/v2"]);
+
+        let joined = shelf.clone().join("a").list().await.unwrap();
+        assert_eq!(names(&joined), ["v1"]);
+        assert_eq!(joined[0].path(), Utf8Path::new("a/v1"));
+
+        let prefixed = shelf
+            .clone()
+            .with_prefix(Utf8PathBuf::from("b"))
+            .list()
+            .await
+            .unwrap();
+        assert_eq!(names(&prefixed), ["v2"]);
+        assert_eq!(prefixed[0].path(), Utf8Path::new("b/v2"));
+
+        // The original's listing is not replaced by the clones'.
+        assert_eq!(names(&shelf.list().await.unwrap()), ["a/v1", "b/v2"]);
+    }
+
+    #[tokio::test]
+    async fn book_delete_updates_latest() {
+        let (shelf, _, _) = two_volumes().await;
+        assert_eq!(latest(&shelf, "a/v1").await, Some(epoch!(2020 / 1 / 2)));
+
+        let held = shelf.volume("a/v1").await.unwrap();
+        held.book(epoch!(2020 / 1 / 2)).delete().await.unwrap();
+
+        assert_eq!(latest(&shelf, "a/v1").await, Some(epoch!(2020 / 1 / 1)));
+        // A volume which is already held is a snapshot.
+        assert_eq!(held.latest().map(|b| b.epoch()), Some(epoch!(2020 / 1 / 2)));
+    }
+
+    #[tokio::test]
+    async fn entry_delete_updates_latest() {
+        let (shelf, _, _) = two_volumes().await;
+        assert_eq!(latest(&shelf, "a/v1").await, Some(epoch!(2020 / 1 / 2)));
+
+        let volume = shelf.volume("a/v1").await.unwrap();
+        volume
+            .book(epoch!(2020 / 1 / 2))
+            .entry("file")
+            .delete()
+            .await
+            .unwrap();
+
+        assert_eq!(latest(&shelf, "a/v1").await, Some(epoch!(2020 / 1 / 1)));
+    }
+
+    #[tokio::test]
+    async fn entry_upload_updates_latest() {
+        let (shelf, _, _) = two_volumes().await;
+        assert_eq!(latest(&shelf, "a/v1").await, Some(epoch!(2020 / 1 / 2)));
+
+        upload(&shelf, "a/v1", epoch!(2020 / 1 / 3), "file").await;
+
+        assert_eq!(latest(&shelf, "a/v1").await, Some(epoch!(2020 / 1 / 3)));
+    }
+
+    #[tokio::test]
+    async fn entry_upload_file_updates_latest() {
+        let (shelf, _, _) = two_volumes().await;
+        assert_eq!(latest(&shelf, "a/v1").await, Some(epoch!(2020 / 1 / 2)));
+
+        let dir = tempfile::tempdir().unwrap();
+        let local = dir.path().join("file");
+        std::fs::write(&local, "data").unwrap();
+        let local = Utf8Path::from_path(&local).unwrap();
+
+        let volume = shelf.volume("a/v1").await.unwrap();
+        volume
+            .book(epoch!(2020 / 1 / 3))
+            .entry("file")
+            .upload_file(local)
+            .await
+            .unwrap();
+
+        assert_eq!(latest(&shelf, "a/v1").await, Some(epoch!(2020 / 1 / 3)));
+    }
+
+    #[tokio::test]
+    async fn change_through_joined_shelf_is_seen_both_ways() {
+        let (shelf, _, _) = two_volumes().await;
+        let joined = shelf.clone().join("a");
+        assert_eq!(latest(&shelf, "a/v1").await, Some(epoch!(2020 / 1 / 2)));
+        assert_eq!(latest(&joined, "v1").await, Some(epoch!(2020 / 1 / 2)));
+
+        joined
+            .volume("v1")
+            .await
+            .unwrap()
+            .book(epoch!(2020 / 1 / 2))
+            .delete()
+            .await
+            .unwrap();
+        assert_eq!(latest(&shelf, "a/v1").await, Some(epoch!(2020 / 1 / 1)));
+
+        upload(&shelf, "a/v1", epoch!(2020 / 1 / 3), "file").await;
+        assert_eq!(latest(&joined, "v1").await, Some(epoch!(2020 / 1 / 3)));
+    }
+
+    #[tokio::test]
+    async fn unchanged_shelf_uses_cache() {
+        let (shelf, _, control) = two_volumes().await;
+
+        shelf.list().await.unwrap();
+        shelf.list().await.unwrap();
+        shelf.clone().list().await.unwrap();
+        shelf.volume("a/v1").await.unwrap();
+        assert_eq!(control.lists.load(Ordering::SeqCst), 1);
+
+        upload(&shelf, "a/v1", epoch!(2020 / 1 / 3), "file").await;
+        shelf.list().await.unwrap();
+        shelf.list().await.unwrap();
+        assert_eq!(control.lists.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn change_during_listing_is_not_cached_as_current() {
+        let (shelf, _, control) = two_volumes().await;
+        // A volume held from a different bookshelf sharing the change counter,
+        // so that its lookup does not fill this shelf's cache.
+        let held = shelf.clone().join("a").volume("v1").await.unwrap();
+
+        let (entered, entered_rx) = oneshot::channel();
+        let (release, release_rx) = oneshot::channel();
+        *control.gate.lock().unwrap() = Some(Gate {
+            entered,
+            release: release_rx,
+        });
+
+        // If the listing never reaches the gate, clearing it drops `entered`,
+        // so the change fails instead of waiting forever.
+        let listing = async {
+            let volumes = shelf.list().await.unwrap();
+            control.gate.lock().unwrap().take();
+            volumes
+        };
+        let change = async {
+            entered_rx.await.unwrap();
+            held.book(epoch!(2020 / 1 / 3))
+                .entry("file")
+                .upload(&mut tokio::io::BufReader::new(&b"data"[..]))
+                .await
+                .unwrap();
+            release.send(()).unwrap();
+        };
+        let (listing, ()) = tokio::join!(listing, change);
+
+        // The listing in flight returned what storage held before the change.
+        let before = listing.iter().find(|v| v.name() == "a/v1").unwrap();
+        assert_eq!(
+            before.latest().map(|b| b.epoch()),
+            Some(epoch!(2020 / 1 / 2))
+        );
+
+        assert_eq!(latest(&shelf, "a/v1").await, Some(epoch!(2020 / 1 / 3)));
+    }
+
+    #[tokio::test]
+    async fn older_listing_does_not_replace_newer() {
+        let (shelf, _, control) = two_volumes().await;
+        let held = shelf.clone().join("a").volume("v1").await.unwrap();
+
+        let (entered, entered_rx) = oneshot::channel();
+        let (release, release_rx) = oneshot::channel();
+        *control.gate.lock().unwrap() = Some(Gate {
+            entered,
+            release: release_rx,
+        });
+
+        // The first listing is held open. While it is, a change is made and
+        // listed again, so the newer listing is cached first.
+        // See the note in `change_during_listing_is_not_cached_as_current`.
+        let listing = async {
+            shelf.list().await.unwrap();
+            control.gate.lock().unwrap().take();
+        };
+        let change = async {
+            entered_rx.await.unwrap();
+            held.book(epoch!(2020 / 1 / 3))
+                .entry("file")
+                .upload(&mut tokio::io::BufReader::new(&b"data"[..]))
+                .await
+                .unwrap();
+            shelf.list().await.unwrap();
+            release.send(()).unwrap();
+        };
+        tokio::join!(listing, change);
+
+        let lists = control.lists.load(Ordering::SeqCst);
+        assert_eq!(latest(&shelf, "a/v1").await, Some(epoch!(2020 / 1 / 3)));
+        assert_eq!(control.lists.load(Ordering::SeqCst), lists);
+    }
+
+    #[tokio::test]
+    async fn failed_delete_still_invalidates() {
+        let (shelf, _, control) = two_volumes().await;
+        assert_eq!(latest(&shelf, "a/v1").await, Some(epoch!(2020 / 1 / 2)));
+        control.fail_deletes.store(true, Ordering::SeqCst);
+
+        let volume = shelf.volume("a/v1").await.unwrap();
+        assert!(
+            volume
+                .book(epoch!(2020 / 1 / 2))
+                .entry("file")
+                .delete()
+                .await
+                .is_err()
+        );
+        assert_eq!(latest(&shelf, "a/v1").await, Some(epoch!(2020 / 1 / 1)));
+
+        assert!(volume.book(epoch!(2020 / 1 / 1)).delete().await.is_err());
+        assert_eq!(latest(&shelf, "a/v1").await, None);
+    }
+
+    #[tokio::test]
+    async fn dropped_delete_still_invalidates() {
+        let (shelf, _, control) = two_volumes().await;
+        assert_eq!(latest(&shelf, "a/v1").await, Some(epoch!(2020 / 1 / 2)));
+        control.hang_deletes.store(true, Ordering::SeqCst);
+
+        // The file is removed, then the delete never completes and is dropped
+        // after one poll.
+        let book = shelf
+            .volume("a/v1")
+            .await
+            .unwrap()
+            .book(epoch!(2020 / 1 / 2));
+        let dropped = tokio::task::unconstrained(book.delete()).now_or_never();
+        assert!(dropped.is_none());
+        control.hang_deletes.store(false, Ordering::SeqCst);
+
+        assert_eq!(latest(&shelf, "a/v1").await, Some(epoch!(2020 / 1 / 1)));
+    }
+
+    #[tokio::test]
+    async fn refresh_during_listing_is_not_cached_as_current() {
+        let (shelf, storage, control) = two_volumes().await;
+
+        let (entered, entered_rx) = oneshot::channel();
+        let (release, release_rx) = oneshot::channel();
+        *control.gate.lock().unwrap() = Some(Gate {
+            entered,
+            release: release_rx,
+        });
+
+        // See the note in `change_during_listing_is_not_cached_as_current`.
+        let listing = async {
+            let volumes = shelf.list().await.unwrap();
+            control.gate.lock().unwrap().take();
+            volumes
+        };
+        let change = async {
+            entered_rx.await.unwrap();
+            // Another process makes a change, and refreshes while the listing
+            // is still in flight.
+            put(&storage, "a/v1/20200103/file").await;
+            shelf.refresh();
+            release.send(()).unwrap();
+        };
+        tokio::join!(listing, change);
+
+        assert_eq!(latest(&shelf, "a/v1").await, Some(epoch!(2020 / 1 / 3)));
+    }
+
+    #[tokio::test]
+    async fn refresh_sees_change_made_directly_through_storage() {
+        let (shelf, storage, _) = two_volumes().await;
+        assert_eq!(latest(&shelf, "a/v1").await, Some(epoch!(2020 / 1 / 2)));
+
+        put(&storage, "a/v1/20200103/file").await;
+        assert_eq!(latest(&shelf, "a/v1").await, Some(epoch!(2020 / 1 / 2)));
+
+        shelf.refresh();
+        assert_eq!(latest(&shelf, "a/v1").await, Some(epoch!(2020 / 1 / 3)));
     }
 }

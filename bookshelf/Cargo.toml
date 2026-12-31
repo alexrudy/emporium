@@ -21,5 +21,11 @@ tls-ring = ["storage/tls-ring"]
 tls-aws-lc = ["storage/tls-aws-lc"]
 
 
+[dev-dependencies]
+async-trait.workspace = true
+storage-driver.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync"] }
+
 [lints]
 workspace = true

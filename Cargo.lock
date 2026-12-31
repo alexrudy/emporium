@@ -276,11 +276,14 @@ dependencies = [
 name = "bookshelf"
 version = "0.11.0"
 dependencies = [
+ "async-trait",
  "camino",
  "futures",
  "jiff",
  "serde",
  "storage",
+ "storage-driver",
+ "tempfile",
  "thiserror",
  "tokio",
  "tracing",
