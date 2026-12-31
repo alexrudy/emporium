@@ -3105,6 +3105,7 @@ dependencies = [
  "axum",
  "http",
  "hyperdriver",
+ "serde",
  "telemetry",
  "tokio",
  "tokio-util",

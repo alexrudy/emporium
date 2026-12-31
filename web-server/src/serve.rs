@@ -11,7 +11,8 @@ use tokio_util::sync::CancellationToken;
 ///
 /// An address names its protocol, so that it can come from configuration:
 /// `ip/127.0.0.1:3000`, `if/eth0:3000`, `unix//run/app.sock`, or `systemd/web`
-/// for a socket passed by systemd. See [`hyperdriver::stream::bind`].
+/// for a socket passed by systemd. See [`hyperdriver::stream::bind`],
+/// and [`deserialize_address`](crate::deserialize_address) to read one.
 ///
 /// The [`BindError`]'s message names the address. Why it could not be bound is
 /// in its [`source`](std::error::Error::source).
