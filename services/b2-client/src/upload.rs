@@ -312,11 +312,11 @@ impl B2Client {
             file_id: info.id().clone(),
         };
 
-        let resp = self
-            .execute(self.authorization().post("b2_cancel_large_file", &body))
+        // The response only identifies the file. It isn't a whole `FileInfo`.
+        self.execute(self.authorization().post("b2_cancel_large_file", &body))
+            .await?
+            .handle_errors()
             .await?;
-
-        let info: FileInfo = resp.deserialize().await?;
         tracing::debug!(file=?info.id(), "cancelled large file upload");
 
         Ok(())
@@ -628,6 +628,28 @@ mod tests {
             .unwrap_err();
 
         assert_eq!(*events.lock().unwrap(), ["part 1 stopped", "cancelled"]);
+    }
+
+    #[tokio::test]
+    async fn cancelling_accepts_the_documented_response() {
+        let mut mock = api_client::mock::MockService::new();
+        mock.add(
+            "/b2api/v4/b2_cancel_large_file",
+            http::StatusCode::OK,
+            http::HeaderMap::new(),
+            br#"{"accountId":"a","bucketId":"b","fileId":"f","fileName":"file"}"#.to_vec(),
+        );
+        let client = B2Client::from_client_and_authorization(
+            SharedService::new(mock),
+            B2Authorization::test(),
+            B2ApplicationKey::test(),
+        );
+        let info: FileInfo = serde_json::from_str(
+            r#"{"accountId":"a","action":"start","bucketId":"b","contentLength":0,"contentType":"b2/x-auto","fileId":"f","fileName":"file","uploadTimestamp":1}"#,
+        )
+        .unwrap();
+
+        client.b2_cancel_large_file(&info).await.unwrap();
     }
 
     /// Upload `data` with 4 byte parts and the given threshold, expiring the authorization token on the

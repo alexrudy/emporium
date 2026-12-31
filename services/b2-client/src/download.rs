@@ -48,6 +48,13 @@ impl B2Client {
         .map_err(|error| B2RequestError::Body(error.into()))?;
 
         let mut request = self.b2_download_request(url);
+
+        // B2 answers a range which covers the whole file with a 200 and no
+        // `Content-Range`, so nothing could be checked below. Ask for the file instead.
+        if offset == 0 {
+            return self.execute(request).await?.handle_errors().await;
+        }
+
         request
             .headers_mut()
             .insert(header::RANGE, format!("bytes={offset}-").parse().unwrap());
@@ -188,6 +195,24 @@ mod test {
         assert_eq!(data, b"hello world");
         assert!(requests[1].starts_with("get /b2api/v4/b2_download_file_by_id?fileid=4_zabc "));
         assert!(requests[1].contains("range: bytes=5-\r\n"));
+    }
+
+    #[tokio::test]
+    async fn restarts_a_download_interrupted_before_any_data() {
+        let (result, data, requests) = download(
+            "file.txt",
+            &[
+                "HTTP/1.1 200 OK\r\nx-bz-file-id: 4_zabc\r\n\
+                 content-length: 11\r\nconnection: close\r\n\r\n",
+                "HTTP/1.1 200 OK\r\ncontent-length: 11\r\nconnection: close\r\n\r\nhello world",
+            ],
+        )
+        .await;
+
+        result.unwrap();
+        assert_eq!(data, b"hello world");
+        assert!(requests[1].starts_with("get /b2api/v4/b2_download_file_by_id?fileid=4_zabc "));
+        assert!(!requests[1].contains("range:"));
     }
 
     #[tokio::test]
