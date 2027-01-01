@@ -26,9 +26,9 @@
 //!
 //! # The shared layout
 //!
-//! `{% extends "shared/base.html" %}` gives a page Bootstrap, htmx and a theme
-//! which follows the system's light or dark setting. Bootstrap and htmx are part
-//! of this crate, so the app has to serve them with [`assets`]:
+//! `{% extends "shared/base.html" %}` gives a page Bootstrap, its icons, htmx and a
+//! theme which follows the system's light or dark setting. The files for these are
+//! part of this crate, so the app has to serve them with [`assets`]:
 //!
 //! ```
 //! let app: axum::Router = axum::Router::new().merge(web_templates::assets());
@@ -40,6 +40,7 @@
 //! |-------------------|---------------------------------------------|-----------|
 //! | `title`           | The page title                              | empty     |
 //! | `head`            | More of `<head>`, such as a stylesheet      | empty     |
+//! | `icons`           | The icons' stylesheet; empty it to leave them out | the icons |
 //! | `htmx`            | The htmx script; empty it to leave htmx out | htmx      |
 //! | `body_attributes` | Attributes of `<body>`, such as `hx-headers` | empty    |
 //! | `navbar`          | The whole navigation bar                    | see below |
@@ -50,6 +51,10 @@
 //! | `content`         | The page                                    | empty     |
 //! | `footer`          | Below the page                              | empty     |
 //! | `scripts`         | Scripts at the end of `<body>`              | empty     |
+//!
+//! Any of the [Bootstrap Icons](https://icons.getbootstrap.com) is drawn by its
+//! name, as in `<i class="bi bi-gear" aria-hidden="true"></i>`. Browsers fetch the
+//! font the first time a page has one.
 //!
 //! An app may replace the layout with its own `shared/base.html`.
 //!
