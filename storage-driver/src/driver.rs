@@ -50,6 +50,10 @@ pub trait Driver: fmt::Debug {
     fn scheme(&self) -> &str;
 
     /// Delete a file from the storage, by path.
+    ///
+    /// Deleting a path which is not a file is not an error: it returns `Ok(())` and leaves the
+    /// storage unchanged. This includes a path that names a directory of files, or a path inside
+    /// a file. A missing bucket is an error, with kind [`StorageErrorKind::NotFound`].
     async fn delete(&self, bucket: &str, remote: &Utf8Path) -> Result<(), StorageError>;
 
     /// Get the metadata for a file, by path.
@@ -108,6 +112,14 @@ pub trait Driver: fmt::Debug {
     }
 
     /// List the files in a bucket, optionally filtered by a prefix.
+    ///
+    /// The prefix matches whole path components, not strings. `foo` matches `foo` and
+    /// `foo/bar`, but not `foobar` or `fo`. A trailing slash is ignored, so `foo/` is the same as
+    /// `foo`, and an empty prefix is the same as no prefix. Each name is the full path of a file
+    /// within the bucket. Names are returned in no particular order.
+    ///
+    /// An empty bucket lists nothing, but a missing bucket is an error, with kind
+    /// [`StorageErrorKind::NotFound`]. Listing must not create anything in the storage.
     async fn list(
         &self,
         bucket: &str,

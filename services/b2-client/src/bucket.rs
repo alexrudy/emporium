@@ -529,6 +529,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn list_prefix_matches_whole_path_components() {
+        let fake = FakeBucket::new(vec![("foo", 3), ("foo/a", 1), ("foobar", 9)]);
+        let client = fake.client();
+
+        let mut names = client
+            .list("test", Some(camino::Utf8Path::new("foo")))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|name| name.to_string())
+            .collect::<Vec<_>>();
+        names.sort();
+        assert_eq!(names, ["foo", "foo/a"]);
+    }
+
+    #[tokio::test]
     async fn metadata_returns_exact_name_when_longer_name_shares_prefix() {
         let fake = FakeBucket::new(vec![("foo", 3), ("foobar", 9)]);
         let client = fake.client();

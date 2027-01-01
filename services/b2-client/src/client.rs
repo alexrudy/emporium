@@ -327,6 +327,12 @@ impl Driver for B2Client {
             auth!(self.b2_list_file_names(bucket.id(), prefix.map(|p| p.to_string()), None))
                 .await?;
 
-        Ok(infos.into_iter().map(|f| f.path().to_string()).collect())
+        // B2 matches the prefix as a string, so `foo` also returns `foobar`. Keep only whole
+        // path components, as the other drivers do.
+        Ok(infos
+            .into_iter()
+            .map(|f| f.path().to_string())
+            .filter(|name| prefix.is_none_or(|prefix| Utf8Path::new(name).starts_with(prefix)))
+            .collect())
     }
 }
