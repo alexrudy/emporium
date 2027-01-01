@@ -50,7 +50,7 @@ mod tests {
     const UPLOAD_URL: &str =
         r#"{"uploadUrl":"https://upload.backblaze.test/upload","authorizationToken":"t"}"#;
 
-    const AUTHORIZATION: &str = r#"{"accountId":"a","authorizationToken":"t","apiUrl":"https://api.backblazeb2.test","downloadUrl":"https://f999.backblazeb2.test","recommendedPartSize":100000000}"#;
+    const AUTHORIZATION: &str = r#"{"accountId":"a","authorizationToken":"t","apiInfo":{"storageApi":{"apiUrl":"https://api.backblazeb2.test","downloadUrl":"https://f999.backblazeb2.test","recommendedPartSize":100000000}}}"#;
     const BAD_TOKEN: &str = r#"{"status":401,"code":"bad_auth_token","message":"bad"}"#;
     const NO_FILES: &str = r#"{"files":[],"nextFileName":null}"#;
 

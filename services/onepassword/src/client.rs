@@ -162,27 +162,38 @@ impl OnePassword {
 }
 
 pub(crate) trait OnePassowrdResponse: Sized {
+    /// Return the response unchanged if its status is a success, otherwise an
+    /// [`OnePasswordError::Response`] carrying the status and body.
+    async fn check_status(self) -> Result<Self, OnePasswordError>;
+
     async fn deserialize<T>(self) -> Result<T, OnePasswordError>
     where
         T: DeserializeOwned;
 }
 
 impl OnePassowrdResponse for api_client::response::Response {
+    async fn check_status(self) -> Result<Self, OnePasswordError> {
+        if self.status().is_success() {
+            return Ok(self);
+        }
+
+        if self.status().is_client_error() || self.status().is_server_error() {
+            tracing::error!("Error response from onepassword: {:?}", self.status());
+        }
+
+        let status = self.status();
+        let message = self.text().await.unwrap_or_else(|_| "No message".into());
+        Err(OnePasswordError::Response { status, message })
+    }
+
     async fn deserialize<T>(self) -> Result<T, OnePasswordError>
     where
         T: DeserializeOwned,
     {
-        if !self.status().is_success() {
-            if self.status().is_client_error() || self.status().is_server_error() {
-                tracing::error!("Error response from onepassword: {:?}", self.status());
-            }
+        let response = self.check_status().await?;
 
-            let status = self.status();
-            let message = self.text().await.unwrap_or_else(|_| "No message".into());
-            return Err(OnePasswordError::Response { status, message });
-        }
-
-        self.json()
+        response
+            .json()
             .await
             .map_err(|err| OnePasswordError::Request(api_client::Error::ResponseBody(err)))
     }

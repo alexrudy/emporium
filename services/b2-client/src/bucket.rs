@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::{fmt, ops::Deref};
 
 use api_client::Secret;
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
 use echocache::Cached;
 use serde::{Deserialize, Serialize};
 
@@ -262,6 +262,39 @@ impl B2Client {
 
         Ok(infos)
     }
+
+    /// Find the file with exactly this name, if it exists.
+    ///
+    /// Makes a single request. B2 returns names in sorted order starting at `name`,
+    /// so a file called `name` is always the first result if it exists. Later pages
+    /// are not requested, and a longer name that shares the prefix is not a match.
+    #[tracing::instrument(level="trace", skip_all, fields(bucket=%bucket.as_ref()))]
+    pub(crate) async fn b2_get_file_info_by_name<B: AsRef<BucketID>>(
+        &self,
+        bucket: B,
+        name: &Utf8Path,
+    ) -> Result<Option<FileInfo>, B2RequestError> {
+        let body = FileListBody {
+            bucket_id: bucket.as_ref().clone(),
+            start_file_name: Some(name.to_owned()),
+            max_file_count: Some(1),
+            prefix: Some(name.to_string()),
+            delimiter: None,
+        };
+
+        let resp = self
+            .execute(self.authorization().post("b2_list_file_names", &body))
+            .await?;
+
+        let file_list: FileListResponse = resp.deserialize().await?;
+
+        Ok(file_list
+            .files
+            .into_iter()
+            .next()
+            // Compared as strings: paths ignore a trailing slash, so `foo/` would equal `foo`.
+            .filter(|info| info.path().as_str() == name.as_str()))
+    }
 }
 
 #[cfg(test)]
@@ -282,7 +315,7 @@ mod tests {
     async fn cache_get_bucket() {
         let mut mock = api_client::mock::MockService::new();
         mock.add(
-            "/b2api/v2/b2_list_buckets",
+            "/b2api/v4/b2_list_buckets",
             http::StatusCode::OK,
             http::HeaderMap::new(),
             serde_json::to_vec(&json! {
@@ -316,7 +349,7 @@ mod tests {
     async fn driver_reuses_cached_bucket() {
         let mut mock = api_client::mock::MockService::new();
         mock.add(
-            "/b2api/v2/b2_list_buckets",
+            "/b2api/v4/b2_list_buckets",
             http::StatusCode::OK,
             http::HeaderMap::new(),
             serde_json::to_vec(&json! {
@@ -333,7 +366,7 @@ mod tests {
             .unwrap(),
         );
         mock.add(
-            "/b2api/v2/b2_list_file_names",
+            "/b2api/v4/b2_list_file_names",
             http::StatusCode::OK,
             http::HeaderMap::new(),
             serde_json::to_vec(&json!({ "files": [], "nextFileName": null })).unwrap(),
@@ -365,7 +398,7 @@ mod tests {
     async fn missing_bucket_is_not_found() {
         let mut mock = api_client::mock::MockService::new();
         mock.add(
-            "/b2api/v2/b2_list_buckets",
+            "/b2api/v4/b2_list_buckets",
             http::StatusCode::OK,
             http::HeaderMap::new(),
             serde_json::to_vec(&json!({ "buckets": [] })).unwrap(),
@@ -387,5 +420,166 @@ mod tests {
             let error = client.list("missing", None).await.unwrap_err();
             assert_eq!(error.kind(), StorageErrorKind::NotFound);
         }
+    }
+
+    /// A fake B2 bucket holding `files` (name, content length), sorted by name.
+    ///
+    /// It answers `b2_list_file_names` the way B2 does: files whose names start with
+    /// `prefix` and sort at or after `startFileName`, at most `maxFileCount` of them,
+    /// with `nextFileName` set when more remain. Every listing request body is recorded.
+    #[derive(Clone)]
+    struct FakeBucket {
+        files: Vec<(&'static str, usize)>,
+        requests: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+    }
+
+    impl FakeBucket {
+        fn new(files: Vec<(&'static str, usize)>) -> Self {
+            Self {
+                files,
+                requests: Default::default(),
+            }
+        }
+
+        fn client(&self) -> B2Client {
+            B2Client::from_client_and_authorization(
+                SharedService::new(self.clone()),
+                B2Authorization::test(),
+                B2ApplicationKey::test(),
+            )
+        }
+
+        fn requests(&self) -> Vec<serde_json::Value> {
+            self.requests.lock().unwrap().clone()
+        }
+
+        fn list(&self, body: &serde_json::Value) -> serde_json::Value {
+            let prefix = body["prefix"].as_str().unwrap_or("");
+            let start = body["startFileName"].as_str().unwrap_or("");
+            let max = body["maxFileCount"].as_u64().unwrap_or(100) as usize;
+
+            let matching: Vec<_> = self
+                .files
+                .iter()
+                .filter(|(name, _)| name.starts_with(prefix) && *name >= start)
+                .collect();
+
+            let files: Vec<_> = matching
+                .iter()
+                .take(max)
+                .map(|(name, len)| {
+                    json!({
+                        "accountId": "a",
+                        "action": "upload",
+                        "bucketId": "test",
+                        "contentLength": len,
+                        "contentType": "b2/x-auto",
+                        "fileId": name,
+                        "fileName": name,
+                        "uploadTimestamp": 1,
+                    })
+                })
+                .collect();
+
+            let next = matching.get(max).map(|(name, _)| *name);
+            json!({ "files": files, "nextFileName": next })
+        }
+    }
+
+    impl tower::Service<http::Request<hyperdriver::Body>> for FakeBucket {
+        type Response = http::Response<hyperdriver::Body>;
+        type Error = hyperdriver::client::Error;
+        type Future = futures::future::BoxFuture<'static, Result<Self::Response, Self::Error>>;
+
+        fn poll_ready(
+            &mut self,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), Self::Error>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn call(&mut self, req: http::Request<hyperdriver::Body>) -> Self::Future {
+            let this = self.clone();
+            Box::pin(async move {
+                let response = if req.uri().path().ends_with("b2_list_file_names") {
+                    let bytes = http_body_util::BodyExt::collect(req.into_body())
+                        .await
+                        .map(|collected| collected.to_bytes())
+                        .unwrap_or_default();
+                    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                    let response = this.list(&body);
+                    this.requests.lock().unwrap().push(body);
+                    response
+                } else {
+                    json!({
+                        "buckets": [{
+                            "bucketId": "test",
+                            "bucketName": "test",
+                            "bucketType": "allPrivate"
+                        }]
+                    })
+                };
+
+                let bytes = serde_json::to_vec(&response).unwrap();
+                Ok(http::Response::new(hyperdriver::Body::from(
+                    bytes::Bytes::from(bytes),
+                )))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn metadata_returns_exact_name_when_longer_name_shares_prefix() {
+        let fake = FakeBucket::new(vec![("foo", 3), ("foobar", 9)]);
+        let client = fake.client();
+
+        let metadata = client.metadata("test", "foo".into()).await.unwrap();
+        assert_eq!(metadata.size, 3);
+    }
+
+    #[tokio::test]
+    async fn metadata_is_not_found_when_only_longer_name_exists() {
+        let fake = FakeBucket::new(vec![("foobar", 9)]);
+        let client = fake.client();
+
+        let error = client.metadata("test", "foo".into()).await.unwrap_err();
+        assert_eq!(error.kind(), StorageErrorKind::NotFound);
+    }
+
+    #[tokio::test]
+    async fn metadata_is_not_found_when_only_a_folder_marker_exists() {
+        let fake = FakeBucket::new(vec![("foo/", 0)]);
+        let client = fake.client();
+
+        let error = client.metadata("test", "foo".into()).await.unwrap_err();
+        assert_eq!(error.kind(), StorageErrorKind::NotFound);
+    }
+
+    #[tokio::test]
+    async fn metadata_is_not_found_when_nothing_matches() {
+        let fake = FakeBucket::new(vec![]);
+        let client = fake.client();
+
+        let error = client.metadata("test", "foo".into()).await.unwrap_err();
+        assert_eq!(error.kind(), StorageErrorKind::NotFound);
+    }
+
+    #[tokio::test]
+    async fn metadata_sends_one_exact_listing_request() {
+        // Both names exist, so B2 returns a `nextFileName` for the single-file page.
+        let fake = FakeBucket::new(vec![("foo", 3), ("foobar", 9)]);
+        let client = fake.client();
+
+        client.metadata("test", "foo".into()).await.unwrap();
+
+        assert_eq!(
+            fake.requests(),
+            vec![json!({
+                "bucketId": "test",
+                "startFileName": "foo",
+                "maxFileCount": 1,
+                "prefix": "foo",
+            })]
+        );
     }
 }

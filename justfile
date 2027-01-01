@@ -1,7 +1,5 @@
 #!/usr/bin/env just --justfile
 
-nightly := "nightly-2025-06-20"
-
 # TLS crypto backend to select when *running* tests. Many crates pull in rustls
 # via hyperdriver, which needs exactly one backend: with none selected chateau
 # fails to compile, and with both (as `--all-features` enables) rustls panics at
@@ -11,7 +9,7 @@ nightly := "nightly-2025-06-20"
 tls := env("EMPORIUM_TLS", "tls-ring")
 
 # Run all checks
-all: fmt check-all deny clippy examples docs test machete udeps
+all: fmt check-all deny clippy examples docs test machete
     @echo "All checks passed 🍻"
 
 # Run formatting and clippy checks
@@ -20,13 +18,6 @@ lint: fmt clippy
 # Build the workspace in release mode
 build:
     cargo build --release
-
-# Check for unused dependencies
-udeps:
-    #!/usr/bin/env sh
-    export CARGO_TARGET_DIR="target/hack/"
-    cargo +{{ nightly }} udeps --all --all-features
-    cargo +{{ nightly }} hack udeps --all --each-feature
 
 # Use machete to check for unused dependencies
 machete:

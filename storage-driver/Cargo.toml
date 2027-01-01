@@ -9,13 +9,16 @@ description = "Traits that storage drivers implement to plug into the storage cr
 async-trait.workspace = true
 camino.workspace = true
 jiff.workspace = true
-http.workspace = true
+percent-encoding.workspace = true
+url.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-error.workspace = true
+tempfile.workspace = true
 
 [dev-dependencies]
 static_assertions.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync"] }
 
 [lints]
 workspace = true

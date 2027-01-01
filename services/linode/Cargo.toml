@@ -22,6 +22,8 @@ tls-aws-lc = ["api-client/tls-aws-lc"]
 
 [dev-dependencies]
 static_assertions.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
+tower = { workspace = true, features = ["util"] }
 
 [lints]
 workspace = true

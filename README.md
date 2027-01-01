@@ -13,19 +13,12 @@ Rust clients for various services and APIs
 | [`onepassword`](services/onepassword) | Access 1Password secrets via the 1Password Connect API                        |
 | [`tailscale`](services/tailscale)   | A minimal Tailscale API client and host tailnet address lookup                  |
 
-## Servers
-
-| Crate                           | What it is                                                                 |
-|---------------------------------|----------------------------------------------------------------------------|
-| [`registry`](services/registry) | An OCI Distribution Specification container registry with pluggable storage |
-
 ## Storage
 
 | Crate                              | What it is                                                                       |
 |------------------------------------|----------------------------------------------------------------------------------|
-| [`storage`](storage)               | Unified storage backends (local, memory, B2, 1Password) built on `storage-driver` |
+| [`storage`](storage)               | Unified storage backends (local, memory, B2) built on `storage-driver`           |
 | [`storage-driver`](storage-driver) | Traits that storage drivers implement to plug into the `storage` crate           |
-| [`bookshelf`](bookshelf)           | Manage date-indexed collections of objects in cloud storage, with expiration     |
 
 ## Building blocks
 

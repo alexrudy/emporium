@@ -197,6 +197,30 @@ impl From<crate::client::TailscaleAPIError> for TailscaleError {
                 Self::api(std::io::Error::other(e), "request failed")
             }
             TailscaleAPIError::BodyError(e) => Self::api(e, "response body error"),
+            TailscaleAPIError::Status { status, message } => {
+                let context = format!("API returned {status}: {message}");
+                Self::api(TailscaleAPIError::Status { status, message }, context)
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use crate::TailscaleError;
+    use crate::client::TailscaleAPIError;
+    use std::error::Error as _;
+
+    #[test]
+    fn status_error_keeps_status_in_display() {
+        let err = TailscaleError::from(TailscaleAPIError::Status {
+            status: http::StatusCode::UNAUTHORIZED,
+            message: "invalid key".into(),
+        });
+
+        let text = err.to_string();
+        assert!(text.contains("401 Unauthorized"), "{text}");
+        assert!(text.contains("invalid key"), "{text}");
+        assert!(err.source().is_some());
     }
 }

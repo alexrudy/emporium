@@ -5,6 +5,7 @@ use camino::Utf8PathBuf;
 use serde::Deserialize;
 
 use super::vaults::VaultID;
+use crate::client::OnePassowrdResponse as _;
 
 type Client = api_client::ApiClient<crate::client::OnePasswordApiAuthentication>;
 
@@ -337,6 +338,8 @@ impl<'i> File<'i> {
             .get(self.info.content_path.as_str())
             .send()
             .await?
+            .check_status()
+            .await?
             .bytes()
             .await
             .map(|b| b.to_vec())
@@ -351,4 +354,99 @@ pub struct Section {
 
     /// User-facing label of the section
     pub label: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use api_client::{ApiClient, mock::MockService};
+    use camino::Utf8PathBuf;
+
+    use super::{File, FileInfo, SectionInfo};
+    use crate::client::{OnePasswordApiAuthentication, OnePasswordError};
+
+    const CONTENT_PATH: &str = "/v1/vaults/vault/items/item/files/file/content";
+
+    /// Download the file's content from a mock server which answers with `status` and `body`.
+    async fn download(
+        status: http::StatusCode,
+        body: Vec<u8>,
+    ) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>> {
+        let mut mock = MockService::new();
+        mock.add(CONTENT_PATH, status, http::HeaderMap::new(), body);
+
+        let base: http::Uri = "http://localhost".parse().unwrap();
+        let client = ApiClient::new_with_inner_service(
+            base,
+            OnePasswordApiAuthentication::new("token".into()),
+            mock,
+        );
+        let info = FileInfo {
+            id: "file".into(),
+            name: "key.pem".into(),
+            size: 0,
+            content_path: Utf8PathBuf::from(CONTENT_PATH),
+            section: SectionInfo {
+                id: "section".into(),
+            },
+        };
+        File {
+            info: &info,
+            client,
+        }
+        .content()
+        .await
+    }
+
+    /// The HTTP status carried by a `OnePasswordError::Response` in `err`.
+    fn response_status(err: Box<dyn std::error::Error + Send + Sync>) -> http::StatusCode {
+        match err.downcast::<OnePasswordError>() {
+            Ok(err) => match *err {
+                OnePasswordError::Response { status, .. } => status,
+                other => panic!("expected a response error, got {other:?}"),
+            },
+            Err(other) => panic!("expected a OnePasswordError, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn content_errors_on_unauthorized() {
+        let err = download(http::StatusCode::UNAUTHORIZED, b"denied".to_vec())
+            .await
+            .unwrap_err();
+        assert_eq!(response_status(err), http::StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn content_errors_on_not_found() {
+        let err = download(http::StatusCode::NOT_FOUND, b"missing".to_vec())
+            .await
+            .unwrap_err();
+        assert_eq!(response_status(err), http::StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn content_errors_on_server_error() {
+        let err = download(http::StatusCode::INTERNAL_SERVER_ERROR, b"oops".to_vec())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            response_status(err),
+            http::StatusCode::INTERNAL_SERVER_ERROR
+        );
+    }
+
+    #[tokio::test]
+    async fn content_errors_on_redirect() {
+        let err = download(http::StatusCode::FOUND, Vec::new())
+            .await
+            .unwrap_err();
+        assert_eq!(response_status(err), http::StatusCode::FOUND);
+    }
+
+    #[tokio::test]
+    async fn content_returns_exact_bytes_including_non_utf8() {
+        let bytes = vec![0x00, 0xff, 0xfe, b'\n', 0x80, 0xc3];
+        let content = download(http::StatusCode::OK, bytes.clone()).await.unwrap();
+        assert_eq!(content, bytes);
+    }
 }

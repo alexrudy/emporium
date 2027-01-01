@@ -50,6 +50,9 @@ pub enum B2ErrorCode {
     /// The request was malformed or invalid.
     BadRequest,
 
+    /// The file version to delete doesn't exist, so it was already deleted.
+    FileNotPresent,
+
     /// An error code not recognized by this library.
     Other(String),
 }
@@ -60,6 +63,7 @@ impl fmt::Display for B2ErrorCode {
             B2ErrorCode::ExpiredAuthToken => f.write_str("expired_auth_token"),
             B2ErrorCode::BadAuthToken => f.write_str("bad_auth_token"),
             B2ErrorCode::BadRequest => f.write_str("bad_request"),
+            B2ErrorCode::FileNotPresent => f.write_str("file_not_present"),
             B2ErrorCode::Other(message) => f.write_str(message),
         }
     }
@@ -71,6 +75,7 @@ impl From<String> for B2ErrorCode {
             "expired_auth_token" => B2ErrorCode::ExpiredAuthToken,
             "bad_auth_token" => B2ErrorCode::BadAuthToken,
             "bad_request" => B2ErrorCode::BadRequest,
+            "file_not_present" => B2ErrorCode::FileNotPresent,
             _ => B2ErrorCode::Other(value),
         }
     }
@@ -190,6 +195,7 @@ impl B2RequestError {
                         B2ErrorCode::ExpiredAuthToken => StorageErrorKind::AuthExpired,
                         B2ErrorCode::BadAuthToken => StorageErrorKind::PermissionDenied,
                         B2ErrorCode::BadRequest => StorageErrorKind::InvalidRequest,
+                        B2ErrorCode::FileNotPresent => StorageErrorKind::NotFound,
                         B2ErrorCode::Other(_) => match b2_err.status_code() {
                             StatusCode::NOT_FOUND => StorageErrorKind::NotFound,
                             StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED => {
@@ -224,6 +230,7 @@ impl From<B2RequestError> for StorageError {
                     B2ErrorCode::ExpiredAuthToken => StorageErrorKind::AuthExpired,
                     B2ErrorCode::BadAuthToken => StorageErrorKind::PermissionDenied,
                     B2ErrorCode::BadRequest => StorageErrorKind::InvalidRequest,
+                    B2ErrorCode::FileNotPresent => StorageErrorKind::NotFound,
                     B2ErrorCode::Other(_) => {
                         // Check status code for more specific errors
                         match b2_err.status_code() {

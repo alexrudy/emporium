@@ -47,6 +47,14 @@ impl fmt::Display for ErrorResponse {
     }
 }
 
+/// Write a status code with its canonical reason, such as `502 Bad Gateway`.
+fn write_status(f: &mut fmt::Formatter<'_>, status: http::StatusCode) -> fmt::Result {
+    match status.canonical_reason() {
+        Some(reason) => write!(f, "{} {}", status.as_u16(), reason),
+        None => write!(f, "{}", status.as_u16()),
+    }
+}
+
 /// Error response from the MailGun API, including HTTP status code and error messages.
 #[derive(Debug, Clone)]
 pub struct MailGunApiError {
@@ -66,13 +74,40 @@ impl MailGunApiError {
 
 impl fmt::Display for MailGunApiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_fmt(format_args!(
-            "{} {} API Error: {}",
-            self.status.as_u16(),
-            self.status.as_str(),
-            self.message,
-        ))
+        write_status(f, self.status)?;
+        f.write_str(" API Error: ")?;
+        f.write_str(&self.message)
     }
 }
 
 impl std::error::Error for MailGunApiError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn api_error_prints_status_once_with_reason() {
+        let err = MailGunApiError::new(
+            http::StatusCode::UNAUTHORIZED,
+            ErrorResponse {
+                message: "Forbidden".into(),
+            },
+        );
+        assert_eq!(err.to_string(), "401 Unauthorized API Error: Forbidden");
+    }
+
+    #[test]
+    fn non_json_error_keeps_status_and_text() {
+        let err = MailGunApiError::new(
+            http::StatusCode::BAD_GATEWAY,
+            ErrorResponse {
+                message: "<html>upstream down</html>".into(),
+            },
+        );
+        assert_eq!(
+            err.to_string(),
+            "502 Bad Gateway API Error: <html>upstream down</html>"
+        );
+    }
+}
