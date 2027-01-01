@@ -230,12 +230,13 @@ impl LinodeClient {
         record: &RecordType,
         name: &SubDomain,
     ) -> Result<Option<Record>> {
+        // An error while listing must not look like a missing record, or a
+        // caller which creates missing records would add a duplicate.
         let record = self
             .list_linode_domain_records(domain)
-            .filter_map(|rec| std::future::ready(rec.ok()))
-            .filter(move |rec| std::future::ready(rec.name() == name && rec.r#type() == record))
-            .next()
-            .await;
+            .try_filter(move |rec| std::future::ready(rec.name() == name && rec.r#type() == record))
+            .try_next()
+            .await?;
 
         Ok(record)
     }
@@ -920,4 +921,168 @@ mod tests {
     }
 
     async_assert_fn!(LinodeClient::execute_and_deserialize<String>(_, _): Send & !Sync & !Unpin);
+}
+
+#[cfg(test)]
+mod record_lookup_tests {
+    use api_client::mock::MockService;
+    use serde_json::{Value, json};
+    use tower::ServiceExt as _;
+
+    use super::*;
+
+    const RECORDS: &str = "/v4/domains/1/records";
+
+    fn client(mock: MockService) -> LinodeClient {
+        // The mock routes on the path alone, and the paginator only adds a
+        // `page` query, so send page N to its own path.
+        let service = mock.map_request(|mut req: http::Request<Body>| {
+            if let Some(page) = req.uri().query().and_then(|q| q.strip_prefix("page=")) {
+                *req.uri_mut() = format!("http://localhost{RECORDS}/page-{page}")
+                    .parse()
+                    .unwrap();
+            }
+            req
+        });
+
+        LinodeClient {
+            inner: ApiClient::new_with_inner_service(
+                "http://localhost/v4/".parse().unwrap(),
+                BearerAuth::new("token"),
+                service,
+            ),
+        }
+    }
+
+    fn domain() -> Domain {
+        serde_json::from_value(json!({ "id": 1, "domain": "example.com" })).unwrap()
+    }
+
+    fn record(id: usize, name: &str, kind: &str, target: &str) -> Value {
+        json!({ "id": id, "type": kind, "name": name, "target": target, "ttl_sec": 3600 })
+    }
+
+    fn page(number: usize, pages: usize, records: Vec<Value>) -> Vec<u8> {
+        serde_json::to_vec(&json!({
+            "data": records,
+            "page": number,
+            "pages": pages,
+            "results": records.len(),
+        }))
+        .unwrap()
+    }
+
+    fn api_error() -> Vec<u8> {
+        br#"{"errors":[{"reason":"internal failure"}]}"#.to_vec()
+    }
+
+    fn add(mock: &mut MockService, path: &str, status: http::StatusCode, body: Vec<u8>) {
+        mock.add(path, status, http::HeaderMap::new(), body);
+    }
+
+    async fn lookup(mock: MockService) -> Result<Option<Record>> {
+        client(mock)
+            .get_linode_domain_record(&domain(), &RecordType::A, &SubDomain::from("www"))
+            .await
+    }
+
+    #[tokio::test]
+    async fn api_error_is_not_a_missing_record() {
+        let mut mock = MockService::new();
+        add(
+            &mut mock,
+            RECORDS,
+            http::StatusCode::INTERNAL_SERVER_ERROR,
+            api_error(),
+        );
+
+        assert!(lookup(mock).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn unparsable_listing_is_not_a_missing_record() {
+        let mut mock = MockService::new();
+        add(
+            &mut mock,
+            RECORDS,
+            http::StatusCode::OK,
+            b"<html>not json</html>".to_vec(),
+        );
+
+        assert!(lookup(mock).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn listing_without_the_record_is_none() {
+        let mut mock = MockService::new();
+        add(
+            &mut mock,
+            RECORDS,
+            http::StatusCode::OK,
+            page(
+                1,
+                1,
+                vec![
+                    record(10, "mail", "A", "192.0.2.2"),
+                    record(11, "www", "AAAA", "2001:db8::1"),
+                ],
+            ),
+        );
+
+        assert!(matches!(lookup(mock).await, Ok(None)));
+    }
+
+    #[tokio::test]
+    async fn listing_with_the_record_is_some() {
+        let mut mock = MockService::new();
+        add(
+            &mut mock,
+            RECORDS,
+            http::StatusCode::OK,
+            page(1, 1, vec![record(12, "www", "A", "192.0.2.1")]),
+        );
+
+        let found = lookup(mock).await.unwrap().expect("record should be found");
+        assert_eq!(found.id().id(), LinodeID(12));
+        assert_eq!(found.target(), "192.0.2.1");
+    }
+
+    #[tokio::test]
+    async fn error_on_a_later_page_is_not_a_missing_record() {
+        let mut mock = MockService::new();
+        add(
+            &mut mock,
+            RECORDS,
+            http::StatusCode::OK,
+            page(1, 2, vec![record(10, "mail", "A", "192.0.2.2")]),
+        );
+        add(
+            &mut mock,
+            &format!("{RECORDS}/page-2"),
+            http::StatusCode::INTERNAL_SERVER_ERROR,
+            api_error(),
+        );
+
+        assert!(lookup(mock).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn match_before_a_failing_page_is_returned_without_fetching_it() {
+        let mut mock = MockService::new();
+        add(
+            &mut mock,
+            RECORDS,
+            http::StatusCode::OK,
+            page(1, 2, vec![record(12, "www", "A", "192.0.2.1")]),
+        );
+        add(
+            &mut mock,
+            &format!("{RECORDS}/page-2"),
+            http::StatusCode::INTERNAL_SERVER_ERROR,
+            api_error(),
+        );
+
+        let found = lookup(mock).await.unwrap().expect("record should be found");
+        assert_eq!(found.target(), "192.0.2.1");
+    }
 }
