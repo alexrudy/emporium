@@ -29,6 +29,7 @@ Rust clients for various services and APIs
 | [`formdata`](formdata)     | Serialize serde values into `multipart/form-data` request bodies                           |
 | [`mtls`](mtls)             | `rustls` configurations for mutual TLS between services, from PEM files                    |
 | [`secret`](secret)         | A wrapper for secret values that keeps them out of debug output and zeroizes them on drop  |
+| [`service-config`](service-config) | Load TOML configuration, warning about unknown settings instead of refusing them   |
 | [`telemetry`](telemetry)   | Serde configuration for `tracing`: console, log file, journald and OpenTelemetry output    |
 | [`tower-embed`](tower-embed) | Serve files embedded with `rust-embed` as a `tower` service                              |
 | [`web-server`](web-server) | Serve an `axum` router with `hyperdriver`: standard middleware and graceful shutdown       |
