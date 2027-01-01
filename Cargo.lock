@@ -2771,10 +2771,13 @@ name = "telemetry"
 version = "0.11.0"
 dependencies = [
  "axum",
+ "bytes",
  "futures",
  "http",
  "http-body",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "logrolling",
  "opentelemetry",
  "opentelemetry-otlp",
