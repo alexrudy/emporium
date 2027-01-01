@@ -1,0 +1,25 @@
+[package]
+name = "db-backup"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Compressed snapshots of SQLite databases in object storage, and restoring from them"
+
+[dependencies]
+async-compression = { version = "0.4", features = ["tokio", "zstd"] }
+camino.workspace = true
+jiff.workspace = true
+rusqlite = "0.44"
+storage = { workspace = true }
+tempfile.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "rt", "time"] }
+tracing.workspace = true
+
+[dev-dependencies]
+rusqlite = { version = "0.44", features = ["bundled"] }
+storage = { workspace = true, features = ["local"] }
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true

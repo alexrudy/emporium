@@ -17,6 +17,7 @@ allow = [
     "Apache-2.0 WITH LLVM-exception",
     # "Unicode-DFS-2016",
     "Unicode-3.0",
+    "BSD-2-Clause", # zstd-sys
     "BSD-3-Clause",
     "BSL-1.0", # xxhash-rust, via redis
     # "OpenSSL",
