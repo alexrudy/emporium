@@ -38,6 +38,7 @@ pub use self::request::RequestBuilder;
 pub use self::request::RequestExt;
 use self::response::Response;
 pub use self::retry::{Attempts, Backoff, DEFAULT_RETRY_STATUSES};
+use self::timeout::IdleBodyTimeoutLayer;
 use self::timeout::SharedDuration;
 use self::timeout::SharedTimeoutLayer;
 use self::uri::UriExtension as _;
@@ -86,6 +87,7 @@ where
             .with_default_tls()
             .without_timeout()
             .layer(timeout_layer)
+            .layer(IdleBodyTimeoutLayer::new(timeout.clone()))
             .layer(AuthenticationLayer::new(authentication.clone()))
             .build_service();
 
@@ -119,6 +121,7 @@ where
         let service = tower::ServiceBuilder::new()
             .layer(SharedService::layer())
             .layer(timeout_layer)
+            .layer(IdleBodyTimeoutLayer::new(timeout.clone()))
             .layer(AuthenticationLayer::new(authentication.clone()))
             .service(inner);
 
@@ -365,8 +368,9 @@ mod test {
 
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use self::response::ResponseExt as _;
+    use self::response::{ResponseBodyExt as _, ResponseExt as _};
     use self::timeout::RequestTimeout;
+    use futures::StreamExt as _;
 
     use super::*;
 
@@ -518,6 +522,28 @@ mod test {
 
         assert_eq!(response.status(), http::StatusCode::OK);
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_response_body_which_stalls_fails_after_the_client_timeout() {
+        let inner = tower::service_fn(|_req: http::Request<Body>| async {
+            // Send one frame, and then stop sending.
+            let frames = futures::stream::once(async {
+                Ok::<_, std::io::Error>(http_body::Frame::data(bytes::Bytes::from_static(b"{")))
+            })
+            .chain(futures::stream::pending());
+            let body = Body::new(http_body_util::StreamBody::new(frames));
+            Ok::<_, hyperdriver::client::Error>(http::Response::new(body))
+        });
+        let client = test_client(inner);
+
+        let response = client.get("").send().await.unwrap();
+
+        let start = tokio::time::Instant::now();
+        let error = response.text().await.unwrap_err();
+
+        assert!(error.is::<std::io::Error>());
+        assert_eq!(start.elapsed(), DEFAULT_TIMEOUT);
     }
 
     #[tokio::test(start_paused = true)]
