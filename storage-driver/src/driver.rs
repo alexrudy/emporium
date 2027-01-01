@@ -451,11 +451,11 @@ where
     }
 
     async fn delete(&self, bucket: &str, remote: &Utf8Path) -> Result<(), StorageError> {
-        self.delete(bucket, remote).await
+        (**self).delete(bucket, remote).await
     }
 
     async fn metadata(&self, bucket: &str, remote: &Utf8Path) -> Result<Metadata, StorageError> {
-        self.metadata(bucket, remote).await
+        (**self).metadata(bucket, remote).await
     }
 
     async fn upload(
@@ -464,7 +464,7 @@ where
         remote: &Utf8Path,
         reader: &mut Reader<'_>,
     ) -> Result<(), StorageError> {
-        self.upload(bucket, remote, reader).await
+        (**self).upload(bucket, remote, reader).await
     }
 
     async fn download(
@@ -473,7 +473,7 @@ where
         remote: &Utf8Path,
         writer: &mut Writer<'_>,
     ) -> Result<(), StorageError> {
-        self.download(bucket, remote, writer).await
+        (**self).download(bucket, remote, writer).await
     }
 
     async fn list(
@@ -481,7 +481,7 @@ where
         bucket: &str,
         prefix: Option<&Utf8Path>,
     ) -> Result<Vec<String>, StorageError> {
-        self.list(bucket, prefix).await
+        (**self).list(bucket, prefix).await
     }
 }
 
@@ -667,6 +667,25 @@ mod tests {
 
         assert!(!local.exists());
         assert!(names(dir.as_std_path()).is_empty());
+    }
+
+    /// Download through a generic driver, as callers which are generic over `D: Driver` do.
+    async fn download_generic<D: Driver + Sync>(driver: D, local: &Utf8Path) {
+        driver
+            .download_file("bkt", Utf8Path::new("obj"), local)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn driver_through_reference_delegates_to_inner_driver() {
+        let (_tmp, dir) = utf8_tempdir();
+        let local = dir.join("file");
+
+        let driver = MockDriver::new(Transfer::Complete(b"hello"));
+        download_generic(&driver, &local).await;
+
+        assert_eq!(std::fs::read(&local).unwrap(), b"hello");
     }
 
     #[tokio::test]
