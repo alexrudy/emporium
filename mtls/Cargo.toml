@@ -1,0 +1,28 @@
+[package]
+name = "mtls"
+description = "rustls configurations for mutual TLS between services, from PEM files"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Throwaway certificates, for the tests of crates which use this one.
+testing = ["dep:rcgen", "dep:tempfile"]
+
+[dependencies]
+rcgen = { workspace = true, optional = true }
+rustls.workspace = true
+tempfile = { workspace = true, optional = true }
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+rcgen.workspace = true
+rustls = { workspace = true, features = ["ring"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "io-util"] }
+tokio-rustls.workspace = true
+
+[lints]
+workspace = true
