@@ -310,3 +310,51 @@ fn verify<T>(
     }
     check(&mut connection).map_err(|error| Error::Unusable(error.to_string()))
 }
+
+#[cfg(test)]
+mod tests {
+    use storage::MemoryStorage;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_snapshot_is_due_after_a_change_or_the_interval() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = directory.path().join("app.db");
+        let writer = Connection::open(&database).unwrap();
+        writer
+            .execute_batch("CREATE TABLE log (id INTEGER PRIMARY KEY);")
+            .unwrap();
+        let mut backups = Backups::new(
+            Storage::from(MemoryStorage::with_buckets(&["test"])),
+            "test",
+            "app",
+            Duration::from_secs(3600),
+            Retention::default(),
+        );
+        let mut state = None;
+        let mut count = async |backups: &Backups| {
+            let marker =
+                |db: &Connection| db.query_row("SELECT max(id) FROM log", [], |row| row.get(0));
+            backups
+                .back_up_if_due(&database, marker, &mut state)
+                .await
+                .unwrap();
+            backups.list().await.unwrap().len()
+        };
+        let change = || {
+            writer
+                .execute("INSERT INTO log DEFAULT VALUES", [])
+                .unwrap()
+        };
+
+        assert_eq!(count(&backups).await, 0, "an empty database is not kept");
+        change();
+        assert_eq!(count(&backups).await, 1);
+        assert_eq!(count(&backups).await, 1, "nothing changed");
+        change();
+        assert_eq!(count(&backups).await, 2);
+        backups.interval = Duration::ZERO;
+        assert_eq!(count(&backups).await, 3);
+    }
+}
