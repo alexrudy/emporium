@@ -5,6 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{% block title %}{% endblock %}</title>
     <link rel="stylesheet" href="/_assets/bootstrap-5.3.3.min.css">
+    {% block icons %}
+    <link rel="stylesheet" href="/_assets/bootstrap-icons-1.13.2/bootstrap-icons.min.css">
+    {% endblock %}
     <script>
         // Bootstrap has a dark theme but does not follow the system's setting by itself.
         // This is in the head, so a page is never drawn in the wrong one first.
