@@ -59,60 +59,51 @@ async fn prefixes_match_whole_components<D: Driver>(driver: &D, bucket: &str) {
     );
 }
 
-/// Deleting something which is not a file succeeds, and changes nothing.
-async fn deleting_missing_file_is_ok<D: Driver>(driver: &D, bucket: &str) {
+/// Deleting something which is not a file is `NotFound`, and changes nothing.
+async fn deleting_missing_file_is_not_found<D: Driver>(driver: &D, bucket: &str) {
     put(driver, bucket, "foo", b"1").await;
     put(driver, bucket, "dir/a", b"2").await;
 
-    driver
-        .delete(bucket, Utf8Path::new("missing"))
-        .await
-        .unwrap();
-    driver
-        .delete(bucket, Utf8Path::new("dir/missing"))
-        .await
-        .unwrap();
-    driver.delete(bucket, Utf8Path::new("dir")).await.unwrap();
-    driver
-        .delete(bucket, Utf8Path::new("dir/a/b"))
-        .await
-        .unwrap();
+    for name in ["missing", "dir/missing", "dir", "dir/a/b"] {
+        let error = driver
+            .delete(bucket, Utf8Path::new(name))
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), StorageErrorKind::NotFound, "delete {name:?}");
+    }
     assert_eq!(list(driver, bucket, None).await, ["dir/a", "foo"]);
 
     driver.delete(bucket, Utf8Path::new("foo")).await.unwrap();
-    driver.delete(bucket, Utf8Path::new("foo")).await.unwrap();
-    assert_eq!(list(driver, bucket, None).await, ["dir/a"]);
-    assert_eq!(
-        list(driver, bucket, Some("foo")).await,
-        Vec::<String>::new()
-    );
-}
-
-/// A missing bucket is an error for listing and deleting, and is not created by either.
-async fn missing_bucket_is_not_found<D: Driver>(driver: &D, bucket: &str) {
-    let error = driver.list(bucket, None).await.unwrap_err();
-    assert_eq!(error.kind(), StorageErrorKind::NotFound);
-
-    let error = driver
-        .list(bucket, Some(Utf8Path::new("foo")))
-        .await
-        .unwrap_err();
-    assert_eq!(error.kind(), StorageErrorKind::NotFound);
-
     let error = driver
         .delete(bucket, Utf8Path::new("foo"))
         .await
         .unwrap_err();
     assert_eq!(error.kind(), StorageErrorKind::NotFound);
+    assert_eq!(list(driver, bucket, None).await, ["dir/a"]);
+}
 
-    assert!(driver.list(bucket, None).await.is_err());
+/// A missing bucket is `BucketNotFound`, and none of these operations create it.
+async fn missing_bucket_is_bucket_not_found<D: Driver>(driver: &D, bucket: &str) {
+    let name = Utf8Path::new("foo");
+    let mut sink = Vec::new();
+    let errors = [
+        driver.list(bucket, None).await.unwrap_err(),
+        driver.list(bucket, Some(name)).await.unwrap_err(),
+        driver.delete(bucket, name).await.unwrap_err(),
+        driver.metadata(bucket, name).await.unwrap_err(),
+        driver.download(bucket, name, &mut sink).await.unwrap_err(),
+        driver.list(bucket, None).await.unwrap_err(),
+    ];
+    for error in errors {
+        assert_eq!(error.kind(), StorageErrorKind::BucketNotFound, "{error}");
+    }
 }
 
 /// Run every case against `driver`. Each case uses its own bucket.
 async fn run_suite<D: Driver>(driver: &D) {
     prefixes_match_whole_components(driver, "prefixes").await;
-    deleting_missing_file_is_ok(driver, "deleting").await;
-    missing_bucket_is_not_found(driver, "missing").await;
+    deleting_missing_file_is_not_found(driver, "deleting").await;
+    missing_bucket_is_bucket_not_found(driver, "missing").await;
 }
 
 #[tokio::test]

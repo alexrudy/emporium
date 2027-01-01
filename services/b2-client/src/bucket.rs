@@ -395,7 +395,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn missing_bucket_is_not_found() {
+    async fn missing_bucket_is_bucket_not_found() {
         let mut mock = api_client::mock::MockService::new();
         mock.add(
             "/b2api/v4/b2_list_buckets",
@@ -418,8 +418,38 @@ mod tests {
             );
 
             let error = client.list("missing", None).await.unwrap_err();
-            assert_eq!(error.kind(), StorageErrorKind::NotFound);
+            assert_eq!(error.kind(), StorageErrorKind::BucketNotFound);
         }
+    }
+
+    #[tokio::test]
+    async fn download_from_a_missing_bucket_is_bucket_not_found() {
+        let mut mock = api_client::mock::MockService::new();
+        mock.add(
+            "/file/missing/foo",
+            http::StatusCode::NOT_FOUND,
+            http::HeaderMap::new(),
+            serde_json::to_vec(&json!({ "status": 404, "code": "not_found", "message": "" }))
+                .unwrap(),
+        );
+        mock.add(
+            "/b2api/v4/b2_list_buckets",
+            http::StatusCode::OK,
+            http::HeaderMap::new(),
+            serde_json::to_vec(&json!({ "buckets": [] })).unwrap(),
+        );
+
+        let client = B2Client::from_client_and_authorization(
+            SharedService::new(mock),
+            B2Authorization::test(),
+            B2ApplicationKey::test(),
+        );
+
+        let error = client
+            .download("missing", "foo".into(), &mut Vec::new())
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), StorageErrorKind::BucketNotFound);
     }
 
     /// A fake B2 bucket holding `files` (name, content length), sorted by name.

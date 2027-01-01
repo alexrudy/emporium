@@ -53,6 +53,21 @@ pub struct MemoryStorage {
 }
 
 impl MemoryStorage {
+    /// Build the error for a bucket which has never been written to.
+    fn bucket_not_found(&self, bucket: &str) -> StorageError {
+        StorageError::builder(
+            self.name(),
+            StorageErrorKind::BucketNotFound,
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("Bucket not found: {bucket}"),
+            ),
+        )
+        .bucket(bucket)
+        .context("bucket not found")
+        .build()
+    }
+
     /// Create a new `MemoryStorage` instance, with no buckets.
     pub fn new() -> Self {
         Self::default()
@@ -89,19 +104,9 @@ impl Driver for MemoryStorage {
 
     async fn metadata(&self, bucket: &str, remote: &Utf8Path) -> Result<Metadata, StorageError> {
         let buckets = self.buckets.read().await;
-        let bucket_map = buckets.get(bucket).ok_or_else(|| {
-            StorageError::builder(
-                self.name(),
-                StorageErrorKind::NotFound,
-                std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    format!("Bucket not found: {bucket}"),
-                ),
-            )
-            .bucket(bucket)
-            .context("bucket not found")
-            .build()
-        })?;
+        let bucket_map = buckets
+            .get(bucket)
+            .ok_or_else(|| self.bucket_not_found(bucket))?;
         Ok(bucket_map
             .get(remote)
             .ok_or_else(|| {
@@ -123,22 +128,24 @@ impl Driver for MemoryStorage {
 
     async fn delete(&self, bucket: &str, remote: &Utf8Path) -> Result<(), StorageError> {
         let mut buckets = self.buckets.write().await;
-        let bucket_map = buckets.get_mut(bucket).ok_or_else(|| {
-            StorageError::builder(
+        let bucket_map = buckets
+            .get_mut(bucket)
+            .ok_or_else(|| self.bucket_not_found(bucket))?;
+        match bucket_map.remove(remote) {
+            Some(_) => Ok(()),
+            None => Err(StorageError::builder(
                 self.name(),
                 StorageErrorKind::NotFound,
                 std::io::Error::new(
                     std::io::ErrorKind::NotFound,
-                    format!("Bucket not found: {bucket}"),
+                    format!("Path not found: {remote}"),
                 ),
             )
             .bucket(bucket)
-            .context("bucket not found")
-            .build()
-        })?;
-        bucket_map.remove(remote);
-
-        Ok(())
+            .path(remote.as_str())
+            .context("path not found")
+            .build()),
+        }
     }
 
     async fn upload(
@@ -171,19 +178,9 @@ impl Driver for MemoryStorage {
         local: &mut Writer<'_>,
     ) -> Result<(), StorageError> {
         let buckets = self.buckets.read().await;
-        let bucket_map = buckets.get(bucket).ok_or_else(|| {
-            StorageError::builder(
-                self.name(),
-                StorageErrorKind::NotFound,
-                std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    format!("Bucket not found: {bucket}"),
-                ),
-            )
-            .bucket(bucket)
-            .context("bucket not found")
-            .build()
-        })?;
+        let bucket_map = buckets
+            .get(bucket)
+            .ok_or_else(|| self.bucket_not_found(bucket))?;
         let mut buf = bucket_map
             .get(remote)
             .ok_or_else(|| {
@@ -222,19 +219,9 @@ impl Driver for MemoryStorage {
         tracing::trace!(%bucket, ?prefix, "list memory bucket");
 
         let buckets = self.buckets.read().await;
-        let bucket_map = buckets.get(bucket).ok_or_else(|| {
-            StorageError::builder(
-                self.name(),
-                StorageErrorKind::NotFound,
-                std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    format!("Bucket not found: {bucket}"),
-                ),
-            )
-            .bucket(bucket)
-            .context("bucket not found")
-            .build()
-        })?;
+        let bucket_map = buckets
+            .get(bucket)
+            .ok_or_else(|| self.bucket_not_found(bucket))?;
 
         let mut paths = Vec::new();
         for path in bucket_map.keys() {

@@ -118,7 +118,7 @@ impl LocalDriver {
     fn bucket_not_found(&self, bucket: &str) -> StorageError {
         StorageError::builder(
             self.name(),
-            StorageErrorKind::NotFound,
+            StorageErrorKind::BucketNotFound,
             std::io::Error::new(
                 std::io::ErrorKind::NotFound,
                 format!("Bucket not found: {bucket}"),
@@ -127,6 +127,44 @@ impl LocalDriver {
         .bucket(bucket)
         .context("bucket not found")
         .build()
+    }
+
+    /// The error for a failed operation on the object at `path`.
+    ///
+    /// When nothing is stored there, this says whether it is the file or the whole bucket
+    /// which is missing.
+    async fn object_error(
+        &self,
+        bucket: &str,
+        remote: &Utf8Path,
+        path: &Utf8Path,
+        err: std::io::Error,
+    ) -> StorageError {
+        // Removing a directory is reported as a permission error on some platforms.
+        let missing = is_missing_path(&err)
+            || tokio::fs::metadata(path)
+                .await
+                .is_ok_and(|metadata| metadata.is_dir());
+
+        let kind = if missing {
+            match self.bucket_dir(bucket, Some(remote.as_str())) {
+                Ok(bucket_dir) => match self.bucket_exists(&bucket_dir).await {
+                    Ok(true) => StorageErrorKind::NotFound,
+                    Ok(false) => return self.bucket_not_found(bucket),
+                    Err(error) => return error,
+                },
+                Err(error) => return error,
+            }
+        } else if err.kind() == std::io::ErrorKind::PermissionDenied {
+            StorageErrorKind::PermissionDenied
+        } else {
+            StorageErrorKind::Io
+        };
+
+        StorageError::builder(self.name(), kind, err)
+            .bucket(bucket)
+            .path(path.as_str())
+            .build()
     }
 
     /// The file path for a remote object in a bucket.
@@ -152,18 +190,11 @@ impl Driver for LocalDriver {
     }
 
     async fn metadata(&self, bucket: &str, remote: &Utf8Path) -> Result<Metadata, StorageError> {
-        let remote = self.path(bucket, remote)?;
-        let metadata = tokio::fs::metadata(&remote).await.map_err(|err| {
-            let kind = match err.kind() {
-                std::io::ErrorKind::NotFound => StorageErrorKind::NotFound,
-                std::io::ErrorKind::PermissionDenied => StorageErrorKind::PermissionDenied,
-                _ => StorageErrorKind::Io,
-            };
-            StorageError::builder(self.name(), kind, err)
-                .bucket(bucket)
-                .path(remote.as_str())
-                .build()
-        })?;
+        let path = self.path(bucket, remote)?;
+        let metadata = match tokio::fs::metadata(&path).await {
+            Ok(metadata) => metadata,
+            Err(err) => return Err(self.object_error(bucket, remote, &path, err).await),
+        };
         Ok(Metadata {
             size: metadata.len(),
             created: metadata
@@ -178,29 +209,7 @@ impl Driver for LocalDriver {
         let path = self.path(bucket, remote)?;
         match tokio::fs::remove_file(&path).await {
             Ok(()) => Ok(()),
-            // Nothing is stored at the path, so there is nothing to delete. A missing bucket
-            // is still an error.
-            Err(err) if is_missing_path(&err) => {
-                if self
-                    .bucket_exists(&self.bucket_dir(bucket, Some(remote.as_str()))?)
-                    .await?
-                {
-                    Ok(())
-                } else {
-                    Err(self.bucket_not_found(bucket))
-                }
-            }
-            Err(err) => {
-                let kind = match err.kind() {
-                    std::io::ErrorKind::NotFound => StorageErrorKind::NotFound,
-                    std::io::ErrorKind::PermissionDenied => StorageErrorKind::PermissionDenied,
-                    _ => StorageErrorKind::Io,
-                };
-                Err(StorageError::builder(self.name(), kind, err)
-                    .bucket(bucket)
-                    .path(path.as_str())
-                    .build())
-            }
+            Err(err) => Err(self.object_error(bucket, remote, &path, err).await),
         }
     }
 
@@ -233,20 +242,13 @@ impl Driver for LocalDriver {
         remote: &Utf8Path,
         local: &mut Writer<'_>,
     ) -> Result<(), StorageError> {
-        let remote = self.path(bucket, remote)?;
+        let path = self.path(bucket, remote)?;
 
-        let mut reader =
-            tokio::io::BufReader::new(tokio::fs::File::open(&remote).await.map_err(|err| {
-                let kind = match err.kind() {
-                    std::io::ErrorKind::NotFound => StorageErrorKind::NotFound,
-                    std::io::ErrorKind::PermissionDenied => StorageErrorKind::PermissionDenied,
-                    _ => StorageErrorKind::Io,
-                };
-                StorageError::builder(self.name(), kind, err)
-                    .bucket(bucket)
-                    .path(remote.as_str())
-                    .build()
-            })?);
+        let file = match tokio::fs::File::open(&path).await {
+            Ok(file) => file,
+            Err(err) => return Err(self.object_error(bucket, remote, &path, err).await),
+        };
+        let mut reader = tokio::io::BufReader::new(file);
 
         tokio::io::copy(&mut reader, local)
             .await
@@ -534,12 +536,12 @@ mod tests {
         let driver = LocalDriver::new(root.clone());
 
         let error = driver.list("missing", None).await.unwrap_err();
-        assert_eq!(error.kind(), StorageErrorKind::NotFound);
+        assert_eq!(error.kind(), StorageErrorKind::BucketNotFound);
         let error = driver
             .list("missing", Some(Utf8Path::new("foo")))
             .await
             .unwrap_err();
-        assert_eq!(error.kind(), StorageErrorKind::NotFound);
+        assert_eq!(error.kind(), StorageErrorKind::BucketNotFound);
         assert!(std::fs::read_dir(&root).unwrap().next().is_none());
     }
 

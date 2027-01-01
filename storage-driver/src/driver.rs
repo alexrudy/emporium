@@ -51,9 +51,13 @@ pub trait Driver: fmt::Debug {
 
     /// Delete a file from the storage, by path.
     ///
-    /// Deleting a path which is not a file is not an error: it returns `Ok(())` and leaves the
-    /// storage unchanged. This includes a path that names a directory of files, or a path inside
-    /// a file. A missing bucket is an error, with kind [`StorageErrorKind::NotFound`].
+    /// Deleting a path which is not a file is an error, with kind
+    /// [`StorageErrorKind::NotFound`], and leaves the storage unchanged. This includes a path
+    /// that names a directory of files, or a path inside a file. Deletes of one file which run
+    /// at the same time may each succeed.
+    ///
+    /// For this and every other operation which reads or removes, a missing bucket is an error
+    /// with kind [`StorageErrorKind::BucketNotFound`].
     async fn delete(&self, bucket: &str, remote: &Utf8Path) -> Result<(), StorageError>;
 
     /// Get the metadata for a file, by path.
@@ -119,7 +123,7 @@ pub trait Driver: fmt::Debug {
     /// within the bucket. Names are returned in no particular order.
     ///
     /// An empty bucket lists nothing, but a missing bucket is an error, with kind
-    /// [`StorageErrorKind::NotFound`]. Listing must not create anything in the storage.
+    /// [`StorageErrorKind::BucketNotFound`]. Listing must not create anything in the storage.
     async fn list(
         &self,
         bucket: &str,

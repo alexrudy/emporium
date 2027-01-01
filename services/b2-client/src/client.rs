@@ -185,7 +185,21 @@ impl B2Client {
         remote: &Utf8Path,
         local: &mut Writer<'_>,
     ) -> Result<(), StorageError> {
-        let response = auth!(self.b2_download_file_by_name(bucket, remote)).await?;
+        let response = match auth!(self.b2_download_file_by_name(bucket, remote)).await {
+            Ok(response) => response,
+            Err(error) => {
+                let error = StorageError::from(error);
+                // The download doesn't look up the bucket first, so check now whether it is
+                // the file or the bucket which is missing.
+                if error.kind() == StorageErrorKind::NotFound
+                    && let Err(lookup) = auth!(self.get_bucket(bucket)).await
+                    && matches!(lookup.as_ref(), B2RequestError::BucketNotFound(_))
+                {
+                    return Err(lookup.unwrap_arc());
+                }
+                return Err(error);
+            }
+        };
 
         // Scoped so that no borrow of the response lives across an await. The body
         // isn't `Sync` with all of hyperdriver's features, such as `axum`.

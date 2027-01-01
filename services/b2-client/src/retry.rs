@@ -189,8 +189,10 @@ mod tests {
             (200, NO_FILES),
         ]);
 
-        client.delete("b", "file".into()).await.unwrap();
+        // The retried request finds no versions, so there is no file to delete.
+        let error = client.delete("b", "file".into()).await.unwrap_err();
 
+        assert_eq!(error.kind(), storage_driver::StorageErrorKind::NotFound);
         assert_eq!(calls.load(Ordering::SeqCst), 4);
     }
 

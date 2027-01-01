@@ -304,6 +304,9 @@ impl B2Client {
     /// deleted, and unfinished large file uploads are left alone, because another
     /// writer may still be uploading them.
     ///
+    /// A file with no versions to delete is [`B2RequestError::FileNotFound`]. A hidden file
+    /// still has versions, so it can be deleted.
+    ///
     /// Each version is one request. The older versions are deleted first, a few at a
     /// time, and the newest only after all of them succeed. If a request fails part way,
     /// the newest version or hide marker is still in place, so an older version can't
@@ -321,8 +324,7 @@ impl B2Client {
             .collect();
 
         let Some((current, older)) = ids.split_first() else {
-            tracing::debug!("No versions found to delete");
-            return Ok(());
+            return Err(B2RequestError::FileNotFound(name.to_string()));
         };
 
         futures::stream::iter(older.iter().map(Ok::<_, B2RequestError>))
@@ -710,7 +712,8 @@ mod tests {
         upload(&mock, "foo/");
 
         let client = new_client(&mock);
-        client.delete("b", "foo".into()).await.unwrap();
+        let error = client.delete("b", "foo".into()).await.unwrap_err();
+        assert_eq!(error.kind(), StorageErrorKind::NotFound);
         let error = client.hide_file("b", "foo".into()).await.unwrap_err();
         assert_eq!(error.kind(), StorageErrorKind::NotFound);
 
@@ -783,11 +786,15 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn deleting_a_missing_file_is_ok() {
+    async fn deleting_a_missing_file_is_not_found() {
         let mock = Mock::new();
         upload(&mock, "foobar");
 
-        new_client(&mock).delete("b", "foo".into()).await.unwrap();
+        let error = new_client(&mock)
+            .delete("b", "foo".into())
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), StorageErrorKind::NotFound);
 
         let mock = mock.lock().unwrap();
         assert_eq!(mock.remaining(), ["foobar upload"]);
