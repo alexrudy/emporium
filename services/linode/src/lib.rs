@@ -86,7 +86,13 @@ impl LinodeClient {
         if !status.is_success() {
             tracing::error!("Error response from linode: {:?}", status);
 
-            let errors = serde_json::de::from_str(&body)?;
+            // Proxies and load balancers can answer with a body which isn't a
+            // Linode error. Keep the status and the raw text.
+            let errors = serde_json::de::from_str(&body).unwrap_or_else(|_| ErrorResponse {
+                errors: vec![ApiError {
+                    reason: body.clone(),
+                }],
+            });
             return Err(LinodeApiError::new(status, errors).into());
         }
 
@@ -337,6 +343,14 @@ impl fmt::Display for ErrorResponse {
     }
 }
 
+/// Write a status code with its canonical reason, such as `502 Bad Gateway`.
+fn write_status(f: &mut fmt::Formatter<'_>, status: http::StatusCode) -> fmt::Result {
+    match status.canonical_reason() {
+        Some(reason) => write!(f, "{} {}", status.as_u16(), reason),
+        None => write!(f, "{}", status.as_u16()),
+    }
+}
+
 /// Error response from the Linode API, including HTTP status code and error messages.
 #[derive(Debug, Clone)]
 pub struct LinodeApiError {
@@ -356,11 +370,8 @@ impl LinodeApiError {
 
 impl fmt::Display for LinodeApiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_fmt(format_args!(
-            "{} {} API Errors: \n",
-            self.status.as_u16(),
-            self.status.as_str()
-        ))?;
+        write_status(f, self.status)?;
+        f.write_str(" API Errors: \n")?;
         for error in &self.errors {
             f.write_str(&error.reason)?;
             f.write_str("\n")?;
@@ -997,6 +1008,47 @@ mod record_lookup_tests {
         );
 
         assert!(lookup(mock).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn non_json_error_keeps_status_and_body() {
+        let mut mock = MockService::new();
+        add(
+            &mut mock,
+            "/v4/domains/1/",
+            http::StatusCode::BAD_GATEWAY,
+            b"<html>upstream down</html>".to_vec(),
+        );
+
+        let message = client(mock)
+            .get_linode_domain_by_id(&domain().id())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains("502 Bad Gateway"), "{message}");
+        assert!(message.contains("<html>upstream down</html>"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn json_error_prints_status_once() {
+        let mut mock = MockService::new();
+        add(
+            &mut mock,
+            "/v4/domains/1/",
+            http::StatusCode::INTERNAL_SERVER_ERROR,
+            api_error(),
+        );
+
+        let message = client(mock)
+            .get_linode_domain_by_id(&domain().id())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            message.contains("500 Internal Server Error API Errors"),
+            "{message}"
+        );
+        assert!(!message.contains("500 500"), "{message}");
     }
 
     #[tokio::test]

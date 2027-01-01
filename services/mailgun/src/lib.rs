@@ -12,7 +12,7 @@ use secret::Secret;
 use serde::de::DeserializeOwned;
 
 use self::{
-    error::{MailGunApiError, MailGunError},
+    error::{ErrorResponse, MailGunApiError, MailGunError},
     mail::{Message, MessageResponse},
 };
 
@@ -91,7 +91,11 @@ impl MailgunClient {
         if !status.is_success() {
             tracing::error!("Error response from MailGun: {:?}", status);
 
-            let errors = serde_json::de::from_str(&body)?;
+            // Proxies and load balancers can answer with a body which isn't a
+            // MailGun error. Keep the status and the raw text.
+            let errors = serde_json::de::from_str(&body).unwrap_or_else(|_| ErrorResponse {
+                message: body.clone(),
+            });
             return Err(MailGunApiError::new(status, errors).into());
         }
 
