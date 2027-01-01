@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "api-client",
+    "db-backup",
     "echocache", "formdata",
     "mtls",
     "secret",
