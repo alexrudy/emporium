@@ -11,6 +11,9 @@ use storage_driver::{
 /// It is outside `b`, so a temporary file is never listed as an object.
 const TEMP_DIR: &str = "tmp";
 
+/// The directory, inside a bucket's directory, which holds the bucket's objects.
+const BUCKET_DIR: &str = "b";
+
 /// Helper to convert io::Error to StorageError with appropriate kind detection
 fn io_error_to_storage(engine: &'static str, err: std::io::Error) -> StorageError {
     let kind = match err.kind() {
@@ -71,7 +74,7 @@ impl LocalDriver {
     /// The directory holding a bucket's objects, under the root.
     fn bucket_root(&self, bucket: &str, remote: Option<&str>) -> Result<Utf8PathBuf, StorageError> {
         let mut path = self.bucket_dir(bucket, remote)?;
-        path.push("b");
+        path.push(BUCKET_DIR);
         Ok(path)
     }
 
@@ -100,6 +103,70 @@ impl LocalDriver {
         Ok(())
     }
 
+    /// Whether a bucket's directory exists under the root.
+    ///
+    /// A bucket exists once it has been written to. Looking it up never creates it.
+    async fn bucket_exists(&self, bucket_dir: &Utf8Path) -> Result<bool, StorageError> {
+        match tokio::fs::metadata(bucket_dir).await {
+            Ok(_) => Ok(true),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(err) => Err(io_error_to_storage(self.name(), err)),
+        }
+    }
+
+    /// Build a `NotFound` error for a bucket which has never been written to.
+    fn bucket_not_found(&self, bucket: &str) -> StorageError {
+        StorageError::builder(
+            self.name(),
+            StorageErrorKind::BucketNotFound,
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("Bucket not found: {bucket}"),
+            ),
+        )
+        .bucket(bucket)
+        .context("bucket not found")
+        .build()
+    }
+
+    /// The error for a failed operation on the object at `path`.
+    ///
+    /// When nothing is stored there, this says whether it is the file or the whole bucket
+    /// which is missing.
+    async fn object_error(
+        &self,
+        bucket: &str,
+        remote: &Utf8Path,
+        path: &Utf8Path,
+        err: std::io::Error,
+    ) -> StorageError {
+        // Removing a directory is reported as a permission error on some platforms.
+        let missing = is_missing_path(&err)
+            || tokio::fs::metadata(path)
+                .await
+                .is_ok_and(|metadata| metadata.is_dir());
+
+        let kind = if missing {
+            match self.bucket_dir(bucket, Some(remote.as_str())) {
+                Ok(bucket_dir) => match self.bucket_exists(&bucket_dir).await {
+                    Ok(true) => StorageErrorKind::NotFound,
+                    Ok(false) => return self.bucket_not_found(bucket),
+                    Err(error) => return error,
+                },
+                Err(error) => return error,
+            }
+        } else if err.kind() == std::io::ErrorKind::PermissionDenied {
+            StorageErrorKind::PermissionDenied
+        } else {
+            StorageErrorKind::Io
+        };
+
+        StorageError::builder(self.name(), kind, err)
+            .bucket(bucket)
+            .path(path.as_str())
+            .build()
+    }
+
     /// The file path for a remote object in a bucket.
     ///
     /// Both the bucket and the remote path are validated here, before any
@@ -123,18 +190,11 @@ impl Driver for LocalDriver {
     }
 
     async fn metadata(&self, bucket: &str, remote: &Utf8Path) -> Result<Metadata, StorageError> {
-        let remote = self.path(bucket, remote)?;
-        let metadata = tokio::fs::metadata(&remote).await.map_err(|err| {
-            let kind = match err.kind() {
-                std::io::ErrorKind::NotFound => StorageErrorKind::NotFound,
-                std::io::ErrorKind::PermissionDenied => StorageErrorKind::PermissionDenied,
-                _ => StorageErrorKind::Io,
-            };
-            StorageError::builder(self.name(), kind, err)
-                .bucket(bucket)
-                .path(remote.as_str())
-                .build()
-        })?;
+        let path = self.path(bucket, remote)?;
+        let metadata = match tokio::fs::metadata(&path).await {
+            Ok(metadata) => metadata,
+            Err(err) => return Err(self.object_error(bucket, remote, &path, err).await),
+        };
         Ok(Metadata {
             size: metadata.len(),
             created: metadata
@@ -146,19 +206,11 @@ impl Driver for LocalDriver {
     }
 
     async fn delete(&self, bucket: &str, remote: &Utf8Path) -> Result<(), StorageError> {
-        let remote = self.path(bucket, remote)?;
-        tokio::fs::remove_file(&remote).await.map_err(|err| {
-            let kind = match err.kind() {
-                std::io::ErrorKind::NotFound => StorageErrorKind::NotFound,
-                std::io::ErrorKind::PermissionDenied => StorageErrorKind::PermissionDenied,
-                _ => StorageErrorKind::Io,
-            };
-            StorageError::builder(self.name(), kind, err)
-                .bucket(bucket)
-                .path(remote.as_str())
-                .build()
-        })?;
-        Ok(())
+        let path = self.path(bucket, remote)?;
+        match tokio::fs::remove_file(&path).await {
+            Ok(()) => Ok(()),
+            Err(err) => Err(self.object_error(bucket, remote, &path, err).await),
+        }
     }
 
     /// Upload an object to the bucket.
@@ -190,20 +242,13 @@ impl Driver for LocalDriver {
         remote: &Utf8Path,
         local: &mut Writer<'_>,
     ) -> Result<(), StorageError> {
-        let remote = self.path(bucket, remote)?;
+        let path = self.path(bucket, remote)?;
 
-        let mut reader =
-            tokio::io::BufReader::new(tokio::fs::File::open(&remote).await.map_err(|err| {
-                let kind = match err.kind() {
-                    std::io::ErrorKind::NotFound => StorageErrorKind::NotFound,
-                    std::io::ErrorKind::PermissionDenied => StorageErrorKind::PermissionDenied,
-                    _ => StorageErrorKind::Io,
-                };
-                StorageError::builder(self.name(), kind, err)
-                    .bucket(bucket)
-                    .path(remote.as_str())
-                    .build()
-            })?);
+        let file = match tokio::fs::File::open(&path).await {
+            Ok(file) => file,
+            Err(err) => return Err(self.object_error(bucket, remote, &path, err).await),
+        };
+        let mut reader = tokio::io::BufReader::new(file);
 
         tokio::io::copy(&mut reader, local)
             .await
@@ -225,24 +270,30 @@ impl Driver for LocalDriver {
     ) -> Result<Vec<String>, StorageError> {
         // An empty prefix lists the whole bucket, the same as no prefix.
         let prefix = prefix.filter(|part| !part.as_str().is_empty());
-        let mut path = self.bucket_root(bucket, prefix.map(|part| part.as_str()))?;
-        if let Some(part) = prefix {
-            self.check_remote(bucket, part)?;
-            path.push(part);
+        let bucket_dir = self.bucket_dir(bucket, prefix.map(|part| part.as_str()))?;
+        // Only the components of the prefix matter, so a trailing slash is dropped.
+        let prefix = match prefix {
+            Some(part) => {
+                self.check_remote(bucket, part)?;
+                Some(part.components().collect::<Utf8PathBuf>())
+            }
+            None => None,
+        };
+
+        if !self.bucket_exists(&bucket_dir).await? {
+            return Err(self.bucket_not_found(bucket));
         }
 
-        tokio::fs::create_dir_all(path.parent().unwrap())
-            .await
-            .map_err(|err| io_error_to_storage(self.name(), err))?;
-
-        tracing::trace!(%path, "Searching directory tree");
+        let root = bucket_dir.join(BUCKET_DIR);
+        tracing::trace!(%root, ?prefix, "Searching directory tree");
 
         let span = tracing::Span::current();
-
-        let items = tokio::task::spawn_blocking(move || span.in_scope(|| collect_list(&path)))
-            .await
-            .map_err(|err| StorageError::new(self.name(), StorageErrorKind::Other, err))?
-            .map_err(|err| io_error_to_storage(self.name(), err))?;
+        let items = tokio::task::spawn_blocking(move || {
+            span.in_scope(|| collect_list(&root, prefix.as_deref()))
+        })
+        .await
+        .map_err(|err| StorageError::new(self.name(), StorageErrorKind::Other, err))?
+        .map_err(|err| io_error_to_storage(self.name(), err))?;
 
         if items.is_empty() {
             tracing::trace!("No remote entries found");
@@ -251,30 +302,56 @@ impl Driver for LocalDriver {
 
         tracing::debug!("Found {} entries", items.len());
 
-        if let Some(part) = prefix {
-            Ok(items
-                .into_iter()
-                .map(|p| part.join(p).to_string())
-                .collect())
-        } else {
-            Ok(items.into_iter().map(|p| p.to_string()).collect())
-        }
+        Ok(items.into_iter().map(|p| p.to_string()).collect())
     }
 }
 
-fn collect_list(path: &Utf8Path) -> std::io::Result<Vec<Utf8PathBuf>> {
+/// Whether an error from a path operation means that nothing is stored at the path.
+///
+/// A path inside a file is not a directory, and a directory is not a file, so neither can be
+/// an object.
+fn is_missing_path(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::NotFound
+            | std::io::ErrorKind::NotADirectory
+            | std::io::ErrorKind::IsADirectory
+    )
+}
+
+/// The objects in `root` which match `prefix`, as paths within the bucket.
+///
+/// A prefix matches whole path components. It matches the object at the prefix itself, and
+/// every object below it if the prefix is a directory. Both are found directly, so the walk
+/// only covers the prefix's own directory.
+fn collect_list(root: &Utf8Path, prefix: Option<&Utf8Path>) -> std::io::Result<Vec<Utf8PathBuf>> {
+    let start = match prefix {
+        Some(part) => root.join(part),
+        None => root.to_owned(),
+    };
+
+    let metadata = match std::fs::metadata(&start) {
+        Ok(metadata) => metadata,
+        Err(err) if is_missing_path(&err) => return Ok(Vec::new()),
+        Err(err) => return Err(err),
+    };
+
+    if metadata.is_file() {
+        return Ok(prefix.map(|part| part.to_owned()).into_iter().collect());
+    }
+
     let mut files = Vec::new();
+    visit(&start, &mut files)?;
 
-    let target = path.parent().unwrap();
-    visit(target, &mut files)?;
-
-    // Files outside `path` are dropped here. The bucket's `tmp` directory is a sibling of
-    // `b`, so its files never start with `path` and are never listed.
     Ok(files
         .into_iter()
         .filter_map(|p| {
-            tracing::trace!(path=%p, prefix=%path, "processing path");
-            p.strip_prefix(path).ok().map(|p| p.to_owned())
+            tracing::trace!(path=%p, prefix=?prefix, "processing path");
+            let relative = p.strip_prefix(&start).ok()?;
+            Some(match prefix {
+                Some(part) => part.join(relative),
+                None => relative.to_owned(),
+            })
         })
         .collect())
 }
@@ -451,6 +528,21 @@ mod tests {
 
         driver.delete("bkt", remote).await.unwrap();
         assert!(driver.metadata("bkt", remote).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn listing_a_missing_bucket_creates_nothing() {
+        let (_tmp, _base, root) = setup();
+        let driver = LocalDriver::new(root.clone());
+
+        let error = driver.list("missing", None).await.unwrap_err();
+        assert_eq!(error.kind(), StorageErrorKind::BucketNotFound);
+        let error = driver
+            .list("missing", Some(Utf8Path::new("foo")))
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), StorageErrorKind::BucketNotFound);
+        assert!(std::fs::read_dir(&root).unwrap().next().is_none());
     }
 
     /// One step in a scripted upload body.

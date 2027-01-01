@@ -137,6 +137,10 @@ pub enum B2RequestError {
     #[error("bucket {0} not found")]
     BucketNotFound(String),
 
+    /// No file with the given name was found.
+    #[error("no file named {0}")]
+    FileNotFound(String),
+
     /// An error occurred while reading the response body.
     #[error("body: {0}")]
     Body(#[source] Box<dyn std::error::Error + Send + Sync>),
@@ -207,7 +211,8 @@ impl B2RequestError {
                     },
                     B2RequestError::Io(_) => StorageErrorKind::Io,
                     B2RequestError::NoCredentials(_) => StorageErrorKind::PermissionDenied,
-                    B2RequestError::BucketNotFound(_) => StorageErrorKind::NotFound,
+                    B2RequestError::BucketNotFound(_) => StorageErrorKind::BucketNotFound,
+                    B2RequestError::FileNotFound(_) => StorageErrorKind::NotFound,
                     B2RequestError::Serde(_, _) => StorageErrorKind::SerializationError,
                     B2RequestError::RetriesExhausted => StorageErrorKind::RetriesExhausted,
                     B2RequestError::Body(_) | B2RequestError::Client(_) => StorageErrorKind::Other,
@@ -250,7 +255,8 @@ impl From<B2RequestError> for StorageError {
                 _ => StorageErrorKind::Io,
             },
             B2RequestError::NoCredentials(_) => StorageErrorKind::PermissionDenied,
-            B2RequestError::BucketNotFound(_) => StorageErrorKind::NotFound,
+            B2RequestError::BucketNotFound(_) => StorageErrorKind::BucketNotFound,
+            B2RequestError::FileNotFound(_) => StorageErrorKind::NotFound,
             B2RequestError::Serde(_, _) => StorageErrorKind::SerializationError,
             B2RequestError::RetriesExhausted => StorageErrorKind::RetriesExhausted,
             B2RequestError::Body(_) | B2RequestError::Client(_) => StorageErrorKind::Other,

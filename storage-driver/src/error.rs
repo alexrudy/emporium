@@ -11,11 +11,17 @@ use tracing_error::SpanTrace;
 /// without needing to inspect error messages or know backend-specific details.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StorageErrorKind {
-    /// The requested resource (file, object, bucket) was not found.
+    /// The requested file or object was not found, in a bucket which exists.
     ///
     /// **Retryable:** No - the resource doesn't exist.
-    /// **Caller action:** Check the path/bucket name, or handle as a missing resource.
+    /// **Caller action:** Check the path, or handle as a missing resource.
     NotFound,
+
+    /// The requested bucket or container was not found.
+    ///
+    /// **Retryable:** No - the bucket doesn't exist.
+    /// **Caller action:** Check the bucket name and configuration.
+    BucketNotFound,
 
     /// The caller lacks permission to perform the requested operation.
     ///
@@ -105,6 +111,7 @@ impl fmt::Display for StorageErrorKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             StorageErrorKind::NotFound => write!(f, "not found"),
+            StorageErrorKind::BucketNotFound => write!(f, "bucket not found"),
             StorageErrorKind::PermissionDenied => write!(f, "permission denied"),
             StorageErrorKind::Io => write!(f, "I/O error"),
             StorageErrorKind::ServiceUnavailable => write!(f, "service unavailable"),
