@@ -548,26 +548,21 @@ mod test {
 
     #[tokio::test(start_paused = true)]
     async fn new_client_timeout_is_not_capped_by_the_transport() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        // Accept connections, but never answer them.
-        tokio::spawn(async move {
-            let mut connections = Vec::new();
-            while let Ok((connection, _)) = listener.accept().await {
-                connections.push(connection);
-            }
-        });
-
-        let client = ApiClient::new_bearer_auth(
-            format!("http://{address}/").parse().unwrap(),
-            Secret::from("secret garden"),
-        );
+        // An in-memory transport which never answers. A real socket would make
+        // the paused clock race the kernel: when nothing else is pending, Tokio
+        // advances to the next timer, which can be the connect timeout.
+        let client = test_client(tower::service_fn(|_req: http::Request<Body>| {
+            std::future::pending::<Result<http::Response<Body>, hyperdriver::client::Error>>()
+        }));
         client.set_timeout(Duration::from_secs(40));
 
         let start = tokio::time::Instant::now();
         let error = client.get("").send().await.unwrap_err();
 
-        assert!(matches!(error, hyperdriver::client::Error::RequestTimeout));
+        assert!(
+            matches!(error, hyperdriver::client::Error::RequestTimeout),
+            "expected RequestTimeout, got {error:?}"
+        );
         assert_eq!(start.elapsed(), Duration::from_secs(40));
     }
 }
