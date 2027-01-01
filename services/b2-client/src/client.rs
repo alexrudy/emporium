@@ -323,16 +323,21 @@ impl Driver for B2Client {
             .await
             .map_err(B2RequestError::unwrap_arc)?;
 
-        let infos =
-            auth!(self.b2_list_file_names(bucket.id(), prefix.map(|p| p.to_string()), None))
-                .await?;
+        // An empty prefix lists the whole bucket, the same as no prefix.
+        let prefix = prefix
+            .filter(|prefix| !prefix.as_str().is_empty())
+            .map(|prefix| Utf8Path::new(prefix.as_str().trim_end_matches('/')));
 
-        // B2 matches the prefix as a string, so `foo` also returns `foobar`. Keep only whole
-        // path components, as the other drivers do.
-        Ok(infos
-            .into_iter()
-            .map(|f| f.path().to_string())
-            .filter(|name| prefix.is_none_or(|prefix| Utf8Path::new(name).starts_with(prefix)))
-            .collect())
+        // B2 matches a prefix as a string, so asking for `foo` would also page through
+        // `foobar`. The other drivers match whole path components: the file at the prefix,
+        // and the files below it. Ask for each of those separately.
+        let mut infos = Vec::new();
+        if let Some(prefix) = prefix {
+            infos.extend(auth!(self.b2_get_file_info_by_name(bucket.id(), prefix)).await?);
+        }
+        let below = prefix.map(|prefix| format!("{prefix}/"));
+        infos.extend(auth!(self.b2_list_file_names(bucket.id(), below.clone(), None)).await?);
+
+        Ok(infos.into_iter().map(|f| f.path().to_string()).collect())
     }
 }

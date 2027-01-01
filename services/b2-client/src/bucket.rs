@@ -530,18 +530,17 @@ mod tests {
 
     #[tokio::test]
     async fn list_prefix_matches_whole_path_components() {
-        let fake = FakeBucket::new(vec![("foo", 3), ("foo/a", 1), ("foobar", 9)]);
+        let fake = FakeBucket::new(vec![("foo", 3), ("foo-a", 2), ("foo/a", 1), ("foobar", 9)]);
         let client = fake.client();
 
-        let mut names = client
-            .list("test", Some(camino::Utf8Path::new("foo")))
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|name| name.to_string())
-            .collect::<Vec<_>>();
-        names.sort();
-        assert_eq!(names, ["foo", "foo/a"]);
+        for prefix in ["foo", "foo/"] {
+            let mut names = client
+                .list("test", Some(Utf8Path::new(prefix)))
+                .await
+                .unwrap();
+            names.sort();
+            assert_eq!(names, ["foo", "foo/a"], "prefix {prefix:?}");
+        }
     }
 
     #[tokio::test]
