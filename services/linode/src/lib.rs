@@ -153,10 +153,16 @@ impl LinodeClient {
 
     /// List all Linode instances.
     #[tracing::instrument(level = "debug", skip(self))]
-    pub async fn list_lindoe_instances(&self) -> impl Stream<Item = Result<Instance>> + use<> {
+    pub async fn list_linode_instances(&self) -> impl Stream<Item = Result<Instance>> + use<> {
         self.get_paginated("linode/instances")
             .map_ok(Instance::new)
             .map_err(|error| LinodeError::Request(api_client::Error::ResponseBody(error)))
+    }
+
+    /// List all Linode instances.
+    #[deprecated(note = "misspelled; use `list_linode_instances`")]
+    pub async fn list_lindoe_instances(&self) -> impl Stream<Item = Result<Instance>> + use<> {
+        self.list_linode_instances().await
     }
 
     /// List all domains managed by Linode.
@@ -671,7 +677,7 @@ impl fmt::Display for RecordID {
 }
 
 /// The status of a Linode instance.
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InstanceStatus {
     /// The instance is running.
@@ -709,16 +715,64 @@ pub enum InstanceStatus {
 
     /// The instance is stopped.
     Stopped,
+
+    /// The instance is being resized.
+    Resizing,
+
+    /// The instance is busy with another operation.
+    Busy,
+
+    /// The instance is suspended for billing reasons.
+    BillingSuspension,
+
+    /// A status which this client does not know about.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Deserialize an IPv6 address which may include a prefix length, as in `2600:3c01::1/128`.
+///
+/// The prefix length is checked, and then discarded.
+fn deserialize_ipv6<'de, D>(deserializer: D) -> Result<Option<Ipv6Addr>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Error as _;
+
+    let Some(value) = Option::<String>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+
+    let address = match value.split_once('/') {
+        Some((address, prefix)) => {
+            let valid_prefix = !prefix.is_empty()
+                && prefix.bytes().all(|b| b.is_ascii_digit())
+                && prefix.parse::<u8>().is_ok_and(|len| len <= 128);
+            if !valid_prefix {
+                return Err(D::Error::custom(format!(
+                    "invalid IPv6 prefix length in {value:?}"
+                )));
+            }
+            address
+        }
+        None => value.as_str(),
+    };
+
+    address
+        .parse::<Ipv6Addr>()
+        .map(Some)
+        .map_err(|error| D::Error::custom(format!("invalid IPv6 address {value:?}: {error}")))
 }
 
 #[derive(Debug, Deserialize)]
 struct GetInstance {
     id: LinodeID,
+    #[serde(default, deserialize_with = "deserialize_ipv6")]
     ipv6: Option<Ipv6Addr>,
     ipv4: Vec<Ipv4Addr>,
     label: String,
     status: InstanceStatus,
-    image: String,
+    image: Option<String>,
 }
 
 /// A Linode instance.
@@ -726,10 +780,10 @@ struct GetInstance {
 pub struct Instance {
     id: LinodeID,
     ipv6: Option<Ipv6Addr>,
-    ipv4: Ipv4Addr,
+    ipv4: Option<Ipv4Addr>,
     label: String,
     status: InstanceStatus,
-    image: String,
+    image: Option<String>,
 }
 
 impl Instance {
@@ -737,11 +791,7 @@ impl Instance {
         Self {
             id: instance.id,
             ipv6: instance.ipv6,
-            ipv4: *instance
-                .ipv4
-                .iter()
-                .find(|i| !i.is_private())
-                .expect("At least one public IP Address"),
+            ipv4: instance.ipv4.iter().find(|i| !i.is_private()).copied(),
             label: instance.label,
             status: instance.status,
             image: instance.image,
@@ -758,8 +808,8 @@ impl Instance {
         self.ipv6
     }
 
-    /// The IPv4 address of the instance.
-    pub fn ipv4(&self) -> Ipv4Addr {
+    /// The first public IPv4 address of the instance, if it has one.
+    pub fn ipv4(&self) -> Option<Ipv4Addr> {
         self.ipv4
     }
 
@@ -773,9 +823,165 @@ impl Instance {
         self.status
     }
 
-    /// The name of the image used to create the instance.
-    pub fn image(&self) -> &str {
-        self.image.as_ref()
+    /// The name of the image used to create the instance, if it was created from one.
+    pub fn image(&self) -> Option<&str> {
+        self.image.as_deref()
+    }
+}
+
+#[cfg(test)]
+mod instance_tests {
+    use super::*;
+
+    const INSTANCE_JSON: &str = r#"{
+        "id": 123,
+        "label": "web-1",
+        "status": "running",
+        "ipv4": ["172.16.0.5", "203.0.113.10"],
+        "ipv6": "2600:3c01::f03c:91ff:fe00:1/64",
+        "image": "linode/debian12",
+        "type": "g6-nanode-1",
+        "region": "us-east",
+        "created": "2026-01-01T00:00:00",
+        "updated": "2026-01-02T00:00:00",
+        "specs": {"vcpus": 1, "memory": 1024},
+        "alerts": {"cpu": 90},
+        "tags": [],
+        "group": null
+    }"#;
+
+    fn parse(json: &str) -> Result<GetInstance, serde_json::Error> {
+        serde_json::from_str(json)
+    }
+
+    fn instance_with(fields: &str) -> String {
+        format!(
+            r#"{{"id": 1, "label": "x", "status": "running", "ipv4": ["203.0.113.1"], {fields}}}"#
+        )
+    }
+
+    #[test]
+    fn parses_realistic_instance_and_ignores_extra_fields() {
+        let instance = Instance::new(parse(INSTANCE_JSON).unwrap());
+        assert_eq!(instance.id(), LinodeID(123));
+        assert_eq!(instance.label(), "web-1");
+        assert_eq!(instance.status(), InstanceStatus::Running);
+        assert_eq!(instance.image(), Some("linode/debian12"));
+        assert_eq!(instance.ipv4(), Some(Ipv4Addr::new(203, 0, 113, 10)));
+        assert_eq!(
+            instance.ipv6(),
+            Some("2600:3c01::f03c:91ff:fe00:1".parse().unwrap())
+        );
+    }
+
+    #[test]
+    fn ipv6_with_prefix_is_stripped() {
+        let instance = parse(&instance_with(
+            r#""ipv6": "2600:3c01::1/128", "image": null"#,
+        ))
+        .unwrap();
+        assert_eq!(instance.ipv6, Some("2600:3c01::1".parse().unwrap()));
+    }
+
+    #[test]
+    fn ipv6_bare_address() {
+        let instance = parse(&instance_with(r#""ipv6": "2600:3c01::1", "image": null"#)).unwrap();
+        assert_eq!(instance.ipv6, Some("2600:3c01::1".parse().unwrap()));
+    }
+
+    #[test]
+    fn ipv6_null_or_missing() {
+        let null = parse(&instance_with(r#""ipv6": null, "image": null"#)).unwrap();
+        assert_eq!(null.ipv6, None);
+        let missing = parse(&instance_with(r#""image": null"#)).unwrap();
+        assert_eq!(missing.ipv6, None);
+    }
+
+    #[test]
+    fn ipv6_prefix_boundaries_are_accepted() {
+        for prefix in ["0", "128"] {
+            let json = instance_with(&format!(r#""ipv6": "::1/{prefix}", "image": null"#));
+            assert!(parse(&json).is_ok(), "prefix {prefix} should parse");
+        }
+    }
+
+    #[test]
+    fn malformed_ipv6_is_an_error() {
+        for ipv6 in [
+            r#""not-an-address""#,
+            r#""2600:3c01::1/129""#,
+            r#""2600:3c01::1/-1""#,
+            r#""2600:3c01::1/abc""#,
+            r#""2600:3c01::1/""#,
+            r#""2600:3c01::1/1/1""#,
+            r#""203.0.113.1/24""#,
+        ] {
+            let json = instance_with(&format!(r#""ipv6": {ipv6}, "image": null"#));
+            assert!(parse(&json).is_err(), "{ipv6} should be a parse error");
+        }
+    }
+
+    #[test]
+    fn null_image_is_none() {
+        let instance = Instance::new(parse(&instance_with(r#""image": null"#)).unwrap());
+        assert_eq!(instance.image(), None);
+    }
+
+    #[test]
+    fn private_only_ipv4_is_none() {
+        let json = r#"{"id": 1, "label": "x", "status": "running",
+            "ipv4": ["192.168.1.2", "10.0.0.4"], "ipv6": null, "image": null}"#;
+        let instance = Instance::new(parse(json).unwrap());
+        assert_eq!(instance.ipv4(), None);
+    }
+
+    #[test]
+    fn empty_ipv4_is_none() {
+        let json = r#"{"id": 1, "label": "x", "status": "running",
+            "ipv4": [], "ipv6": null, "image": null}"#;
+        let instance = Instance::new(parse(json).unwrap());
+        assert_eq!(instance.ipv4(), None);
+    }
+
+    #[test]
+    fn public_ipv4_after_private_is_chosen() {
+        let json = r#"{"id": 1, "label": "x", "status": "running",
+            "ipv4": ["192.168.1.2", "198.51.100.7", "203.0.113.9"], "ipv6": null, "image": null}"#;
+        let instance = Instance::new(parse(json).unwrap());
+        assert_eq!(instance.ipv4(), Some(Ipv4Addr::new(198, 51, 100, 7)));
+    }
+
+    #[test]
+    fn new_statuses_parse() {
+        let status_json = |status: &str| {
+            format!(r#"{{"id": 1, "label": "x", "status": "{status}", "ipv4": [], "image": null}}"#)
+        };
+        let resizing = parse(&status_json("resizing")).unwrap();
+        assert_eq!(resizing.status, InstanceStatus::Resizing);
+        let invented = parse(&status_json("hibernating")).unwrap();
+        assert_eq!(invented.status, InstanceStatus::Unknown);
+    }
+
+    #[test]
+    fn page_with_one_of_each_parses() {
+        let page = r#"{
+            "data": [
+                {"id": 1, "label": "a", "status": "running", "ipv4": ["203.0.113.1"],
+                 "ipv6": "2600:3c01::1/128", "image": "linode/debian12"},
+                {"id": 2, "label": "b", "status": "resizing", "ipv4": ["10.0.0.2"],
+                 "ipv6": null, "image": null},
+                {"id": 3, "label": "c", "status": "hibernating", "ipv4": [],
+                 "ipv6": "2600:3c01::3", "image": null}
+            ],
+            "page": 1, "pages": 1, "results": 3
+        }"#;
+        let page: PaginatedData<GetInstance, Paginator> = serde_json::from_str(page).unwrap();
+        let instances: Vec<Instance> = page.data.into_iter().map(Instance::new).collect();
+        assert_eq!(instances.len(), 3);
+        assert_eq!(instances[0].ipv6(), Some("2600:3c01::1".parse().unwrap()));
+        assert_eq!(instances[1].status(), InstanceStatus::Resizing);
+        assert_eq!(instances[1].ipv4(), None);
+        assert_eq!(instances[2].status(), InstanceStatus::Unknown);
     }
 }
 
