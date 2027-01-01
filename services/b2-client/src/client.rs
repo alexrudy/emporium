@@ -162,7 +162,7 @@ macro_rules! auth {
         let mut result = $driver.$method($($args),+).await;
         if let Err(err) = &result {
             if let Some(err) = err.b2() {
-                if matches!(err.kind(), $crate::errors::B2ErrorCode::ExpiredAuthToken) {
+                if err.kind().needs_new_authorization() {
                     if let Err(error) = $driver.refresh_authorization().await {
                         tracing::error!("Encountered an error refreshing credentials: {error}");
                     } else {
