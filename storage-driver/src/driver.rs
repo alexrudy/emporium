@@ -1,13 +1,14 @@
 #![allow(clippy::needless_pass_by_ref_mut)]
 
-use http::Uri;
+use percent_encoding::percent_decode_str;
 use std::{fmt, fs::DirEntry, ops::Deref, os::unix::prelude::MetadataExt, path::Path, sync::Arc};
 use tokio::io;
 use tracing::Instrument;
+use url::Url;
 
 use crate::atomic::AtomicFile;
 use crate::error::{StorageError, StorageErrorKind};
-use camino::Utf8Path;
+use camino::{Utf8Path, Utf8PathBuf};
 use jiff::Timestamp;
 
 /// Helper to convert io::Error to StorageError with appropriate kind detection
@@ -45,7 +46,7 @@ pub trait Driver: fmt::Debug {
     /// The name of the driver.
     fn name(&self) -> &'static str;
 
-    /// The Uri of the driver.
+    /// The Url of the driver.
     fn scheme(&self) -> &str;
 
     /// Delete a file from the storage, by path.
@@ -113,7 +114,7 @@ pub trait Driver: fmt::Debug {
         prefix: Option<&Utf8Path>,
     ) -> Result<Vec<String>, StorageError>;
 
-    /// Get an adaptor which accepts Uri objects instead of explicit
+    /// Get an adaptor which accepts Url objects instead of explicit
     /// bucket and path pairs, and forwards those on to the underlying
     /// driver using `Driver::parse_url` to identify the bucket and
     /// path components.
@@ -124,15 +125,18 @@ pub trait Driver: fmt::Debug {
         DriverUri { driver: self }
     }
 
-    /// Parse a Uri object to extract the bucket and remote path.
-    fn parse_url<'u>(&self, url: &'u Uri) -> Result<(&'u str, &'u Utf8Path), StorageError> {
-        if url.scheme_str() != Some(self.scheme()) {
+    /// Parse a Url object to extract the bucket and remote path.
+    ///
+    /// The host is the bucket, and the path is the remote name, which is
+    /// percent-decoded (so `b2://bucket/my%20file` names `my file`).
+    fn parse_url<'u>(&self, url: &'u Url) -> Result<(&'u str, Utf8PathBuf), StorageError> {
+        if url.scheme() != self.scheme() {
             let err = std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 format!(
                     "Invalid scheme: expected {}, got {}",
                     self.scheme(),
-                    url.scheme_str().unwrap_or_default()
+                    url.scheme()
                 ),
             );
             return Err(StorageError::new(
@@ -142,23 +146,46 @@ pub trait Driver: fmt::Debug {
             ));
         }
 
-        let bucket = url.host().ok_or_else(|| {
-            StorageError::new(
-                self.name(),
-                StorageErrorKind::InvalidRequest,
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("Missing host: invalid Uri {url}"),
-                ),
-            )
-        })?;
-        let remote = url.path().trim_start_matches('/').into();
+        let bucket = url
+            .host_str()
+            .filter(|host| !host.is_empty())
+            .ok_or_else(|| {
+                StorageError::new(
+                    self.name(),
+                    StorageErrorKind::InvalidRequest,
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        format!("Missing host: invalid Url {url}"),
+                    ),
+                )
+            })?;
+        let path = decoded_path(self.name(), url)?;
+        let remote = Utf8PathBuf::from(path.trim_start_matches('/'));
 
         Ok((bucket, remote))
     }
 }
 
-/// An adaptor which accepts Uri objects instead of explicit
+/// Percent-decode the path of a storage URL.
+///
+/// The result keeps its leading `/`, as a file path needs it.
+fn decoded_path(engine: &'static str, url: &Url) -> Result<String, StorageError> {
+    percent_decode_str(url.path())
+        .decode_utf8()
+        .map(|path| path.into_owned())
+        .map_err(|_| {
+            StorageError::new(
+                engine,
+                StorageErrorKind::InvalidRequest,
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("Path is not valid UTF-8: invalid Url {url}"),
+                ),
+            )
+        })
+}
+
+/// An adaptor which accepts Url objects instead of explicit
 /// bucket and path pairs, and forwards those on to the underlying
 /// driver using `Driver::parse_url` to identify the bucket and
 /// path components.
@@ -171,18 +198,18 @@ macro_rules! forward_uri {
     ($here:ident.$driver:ident.$method:ident($url:expr)) => {
         async {
             let (bucket, remote) = $here.$driver.parse_url($url)?;
-            $here.$driver.$method(bucket, remote).await
+            $here.$driver.$method(bucket, &remote).await
         }
     };
     ($here:ident.$driver:ident.$method:ident($url:expr,$($args:expr),+)) => {
         async {
             let (bucket, remote) = $here.$driver.parse_url($url)?;
-            $here.$driver.$method(bucket, remote, $($args),+).await
+            $here.$driver.$method(bucket, &remote, $($args),+).await
         }
     };
 }
 
-/// An adaptor which accepts Uri objects instead of explicit
+/// An adaptor which accepts Url objects instead of explicit
 /// bucket and path pairs, and forwards those on to the underlying
 /// driver using `Driver::parse_url` to identify the bucket and
 /// path components.
@@ -196,39 +223,39 @@ where
     }
 
     /// Delete a file from the storage, by path.
-    pub async fn delete(&self, url: &Uri) -> Result<(), StorageError> {
+    pub async fn delete(&self, url: &Url) -> Result<(), StorageError> {
         forward_uri!(self.driver.delete(url)).await
     }
 
     /// Get the metadata for a file, by path.
-    pub async fn metadata(&self, url: &Uri) -> Result<Metadata, StorageError> {
+    pub async fn metadata(&self, url: &Url) -> Result<Metadata, StorageError> {
         forward_uri!(self.driver.metadata(url)).await
     }
 
     /// Upload a file to the storage, using a reader stream to provide the contents.
-    pub async fn upload(&self, url: &Uri, reader: &mut Reader<'_>) -> Result<(), StorageError> {
+    pub async fn upload(&self, url: &Url, reader: &mut Reader<'_>) -> Result<(), StorageError> {
         forward_uri!(self.driver.upload(url, reader)).await
     }
 
     /// Download a file from storage, into a writer stream.
-    pub async fn download(&self, url: &Uri, writer: &mut Writer<'_>) -> Result<(), StorageError> {
+    pub async fn download(&self, url: &Url, writer: &mut Writer<'_>) -> Result<(), StorageError> {
         forward_uri!(self.driver.download(url, writer)).await
     }
 
     /// Donwload a file from storage, into a local file.
-    pub async fn download_file(&self, url: &Uri, local: &Utf8Path) -> Result<(), StorageError> {
+    pub async fn download_file(&self, url: &Url, local: &Utf8Path) -> Result<(), StorageError> {
         forward_uri!(self.driver.download_file(url, local)).await
     }
 
     /// Upload a file to storage, from a local file.
-    pub async fn upload_file(&self, url: &Uri, local: &Utf8Path) -> Result<(), StorageError> {
+    pub async fn upload_file(&self, url: &Url, local: &Utf8Path) -> Result<(), StorageError> {
         forward_uri!(self.driver.upload_file(url, local)).await
     }
 
     /// List the files in a bucket, optionally filtered by a prefix.
-    pub async fn list(&self, url: &Uri) -> Result<Vec<String>, StorageError> {
+    pub async fn list(&self, url: &Url) -> Result<Vec<String>, StorageError> {
         let (bucket, prefix) = self.driver.parse_url(url)?;
-        self.driver.list(bucket, Some(prefix)).await
+        self.driver.list(bucket, Some(&prefix)).await
     }
 }
 
@@ -239,9 +266,9 @@ impl DriverUri<()> {
     }
 
     /// Delete a file from the storage, by path.
-    pub async fn delete(&self, url: &Uri) -> Result<(), StorageError> {
-        assert_eq!(url.scheme_str(), Some("file"));
-        let path = url.path();
+    pub async fn delete(&self, url: &Url) -> Result<(), StorageError> {
+        assert_eq!(url.scheme(), "file");
+        let path = decoded_path("tokio::fs", url)?;
         tokio::fs::remove_file(path)
             .await
             .map_err(|e| io_error_to_storage("tokio::fs", e))?;
@@ -249,9 +276,9 @@ impl DriverUri<()> {
     }
 
     /// Get the metadata for a file, by path.
-    pub async fn metadata(&self, url: &Uri) -> Result<Metadata, StorageError> {
-        assert_eq!(url.scheme_str(), Some("file"));
-        let path = url.path();
+    pub async fn metadata(&self, url: &Url) -> Result<Metadata, StorageError> {
+        assert_eq!(url.scheme(), "file");
+        let path = decoded_path("tokio::fs", url)?;
         let metadata = tokio::fs::metadata(path)
             .await
             .map_err(|e| io_error_to_storage("tokio::fs", e))?;
@@ -266,9 +293,9 @@ impl DriverUri<()> {
     }
 
     /// Upload a file to the storage, using a reader stream to provide the contents.
-    pub async fn upload(&self, url: &Uri, reader: &mut Reader<'_>) -> Result<(), StorageError> {
-        assert_eq!(url.scheme_str(), Some("file"));
-        let path = url.path();
+    pub async fn upload(&self, url: &Url, reader: &mut Reader<'_>) -> Result<(), StorageError> {
+        assert_eq!(url.scheme(), "file");
+        let path = decoded_path("tokio::fs", url)?;
         let mut file = tokio::fs::File::create(path)
             .await
             .map_err(|e| io_error_to_storage("tokio::fs", e))?;
@@ -279,9 +306,9 @@ impl DriverUri<()> {
     }
 
     /// Download a file from storage, into a writer stream.
-    pub async fn download(&self, url: &Uri, writer: &mut Writer<'_>) -> Result<(), StorageError> {
-        assert_eq!(url.scheme_str(), Some("file"));
-        let path = url.path();
+    pub async fn download(&self, url: &Url, writer: &mut Writer<'_>) -> Result<(), StorageError> {
+        assert_eq!(url.scheme(), "file");
+        let path = decoded_path("tokio::fs", url)?;
         let mut file = tokio::fs::File::open(path)
             .await
             .map_err(|e| io_error_to_storage("tokio::fs", e))?;
@@ -295,9 +322,9 @@ impl DriverUri<()> {
     ///
     /// As with `Driver::download_file`, `local` is replaced only once the copy has succeeded,
     /// and is left unchanged if the copy fails.
-    pub async fn download_file(&self, url: &Uri, local: &Utf8Path) -> Result<(), StorageError> {
-        assert_eq!(url.scheme_str(), Some("file"));
-        let path = url.path();
+    pub async fn download_file(&self, url: &Url, local: &Utf8Path) -> Result<(), StorageError> {
+        assert_eq!(url.scheme(), "file");
+        let path = decoded_path("tokio::fs", url)?;
         let mut src = tokio::fs::File::open(path)
             .await
             .map_err(|e| io_error_to_storage("tokio::fs", e))?;
@@ -309,9 +336,9 @@ impl DriverUri<()> {
     }
 
     /// Upload a file to storage, from a local file.
-    pub async fn upload_file(&self, url: &Uri, local: &Utf8Path) -> Result<(), StorageError> {
-        assert_eq!(url.scheme_str(), Some("file"));
-        let path = url.path();
+    pub async fn upload_file(&self, url: &Url, local: &Utf8Path) -> Result<(), StorageError> {
+        assert_eq!(url.scheme(), "file");
+        let path = decoded_path("tokio::fs", url)?;
         let mut src = tokio::fs::File::open(local)
             .await
             .map_err(|e| io_error_to_storage("tokio::fs", e))?;
@@ -325,9 +352,9 @@ impl DriverUri<()> {
     }
 
     /// List the files in a bucket, optionally filtered by a prefix.
-    pub async fn list(&self, uri: &Uri) -> Result<Vec<String>, StorageError> {
-        assert_eq!(uri.scheme_str(), Some("file"));
-        let path = uri.path().to_owned();
+    pub async fn list(&self, uri: &Url) -> Result<Vec<String>, StorageError> {
+        assert_eq!(uri.scheme(), "file");
+        let path = decoded_path("tokio::fs", uri)?;
 
         let files = tokio::task::spawn_blocking(move || {
             let mut files: Vec<_> = Vec::new();
@@ -418,7 +445,7 @@ where
         (*self).name()
     }
 
-    /// The Uri of the driver.
+    /// The Url of the driver.
     fn scheme(&self) -> &str {
         (*self).scheme()
     }
@@ -462,12 +489,12 @@ where
 mod tests {
     use super::*;
     use camino::Utf8PathBuf;
-    use http::Uri;
     use std::os::unix::fs::{FileTypeExt, PermissionsExt, symlink};
     use std::path::Path;
     use std::sync::Arc;
     use tokio::io::AsyncWriteExt;
     use tokio::sync::Notify;
+    use url::Url;
 
     static_assertions::assert_obj_safe!(Driver);
 
@@ -590,7 +617,7 @@ mod tests {
         names
     }
 
-    fn file_uri(path: &Utf8Path) -> Uri {
+    fn file_uri(path: &Utf8Path) -> Url {
         format!("file://localhost{path}").parse().unwrap()
     }
 
@@ -877,5 +904,66 @@ mod tests {
             .unwrap();
 
         assert_eq!(std::fs::read(&local).unwrap(), b"hello");
+    }
+
+    #[test]
+    fn parse_url_decodes_remote_path() {
+        let driver = MockDriver::new(Transfer::Missing);
+        let url = Url::parse("mock://bkt/my%20file%3F.txt").unwrap();
+
+        let (bucket, remote) = driver.parse_url(&url).unwrap();
+
+        assert_eq!(bucket, "bkt");
+        assert_eq!(remote, Utf8Path::new("my file?.txt"));
+    }
+
+    #[test]
+    fn parse_url_rejects_invalid_utf8_path() {
+        let driver = MockDriver::new(Transfer::Missing);
+        let url = Url::parse("mock://bkt/%FF").unwrap();
+
+        let err = driver.parse_url(&url).unwrap_err();
+
+        assert_eq!(err.kind(), StorageErrorKind::InvalidRequest);
+    }
+
+    #[test]
+    fn parse_url_requires_host() {
+        let driver = MockDriver::new(Transfer::Missing);
+        let url = Url::parse("mock:///obj").unwrap();
+
+        let err = driver.parse_url(&url).unwrap_err();
+
+        assert_eq!(err.kind(), StorageErrorKind::InvalidRequest);
+    }
+
+    #[tokio::test]
+    async fn file_driver_accepts_empty_host_form() {
+        let (_tmp, dir) = utf8_tempdir();
+        let source = dir.join("my file");
+        std::fs::write(&source, b"hello").unwrap();
+        let local = dir.join("local");
+        let encoded = source.as_str().replace(' ', "%20");
+        let url = Url::parse(&format!("file://{encoded}")).unwrap();
+
+        DriverUri::file().download_file(&url, &local).await.unwrap();
+
+        assert_eq!(std::fs::read(&local).unwrap(), b"hello");
+    }
+
+    #[tokio::test]
+    async fn file_driver_decodes_path() {
+        let (_tmp, dir) = utf8_tempdir();
+        let source = dir.join("my file");
+        std::fs::write(&source, b"hello").unwrap();
+        let url = Url::parse(&format!(
+            "file://localhost{}",
+            source.as_str().replace(' ', "%20")
+        ))
+        .unwrap();
+
+        let metadata = DriverUri::file().metadata(&url).await.unwrap();
+
+        assert_eq!(metadata.size, 5);
     }
 }
