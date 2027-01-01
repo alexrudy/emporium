@@ -115,6 +115,16 @@ impl B2MultiClient {
         self.timeout.set(timeout);
     }
 
+    /// Delete a file and its history. See [`B2Client::delete_all_versions`].
+    pub async fn delete_all_versions(
+        &self,
+        bucket: &str,
+        remote: &Utf8Path,
+    ) -> Result<(), StorageError> {
+        let client = self.get_bucket_client(bucket).await?;
+        client.delete_all_versions(bucket, remote).await
+    }
+
     /// Hide a file in a bucket. See [`B2Client::hide_file`].
     pub async fn hide_file(&self, bucket: &str, remote: &Utf8Path) -> Result<(), StorageError> {
         let client = self.get_bucket_client(bucket).await?;

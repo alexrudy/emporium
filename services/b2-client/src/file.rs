@@ -300,12 +300,12 @@ impl B2Client {
     ///
     /// B2 keeps the old versions of a file when it is uploaded again, and hides a file
     /// with a hide marker, so this deletes the file's history as well as its current
-    /// version. The history is gone for good. Only the versions of exactly `name` are
-    /// deleted, and unfinished large file uploads are left alone, because another
-    /// writer may still be uploading them.
+    /// version. The history is gone for good. It works on hidden files too, unlike
+    /// [`Driver::delete`](storage_driver::Driver::delete). Only the versions of exactly
+    /// `name` are deleted, and unfinished large file uploads are left alone, because
+    /// another writer may still be uploading them.
     ///
-    /// A file with no versions to delete is [`B2RequestError::FileNotFound`]. A hidden file
-    /// still has versions, so it can be deleted.
+    /// A file with no versions to delete is [`B2RequestError::FileNotFound`].
     ///
     /// Each version is one request. The older versions are deleted first, a few at a
     /// time, and the newest only after all of them succeed. If a request fails part way,
@@ -317,18 +317,39 @@ impl B2Client {
         bucket: B,
         name: &Utf8Path,
     ) -> Result<(), B2RequestError> {
-        let versions = self.list_versions(bucket.as_ref(), name).await?;
-        let ids: Vec<FileID> = live_versions(versions)
-            .into_iter()
-            .map(|(_, id)| id)
-            .collect();
+        let versions = live_versions(self.list_versions(bucket.as_ref(), name).await?);
+        self.delete_versions(name, &versions).await
+    }
 
-        let Some((current, older)) = ids.split_first() else {
+    /// [`B2Client::delete_file`], for a file which isn't hidden. A hidden file is
+    /// [`B2RequestError::FileNotFound`], and is left as it is.
+    #[tracing::instrument(level = "debug", skip(self), fields(%bucket))]
+    pub(crate) async fn delete_visible_file(
+        &self,
+        bucket: &BucketID,
+        name: &Utf8Path,
+    ) -> Result<(), B2RequestError> {
+        let versions = live_versions(self.list_versions(bucket, name).await?);
+
+        // A file is hidden when its newest version is a hide marker.
+        if let Some((VersionAction::Hide, _)) = versions.first() {
+            return Err(B2RequestError::FileNotFound(name.to_string()));
+        }
+        self.delete_versions(name, &versions).await
+    }
+
+    /// Delete `versions` of `name`, which are newest first.
+    async fn delete_versions(
+        &self,
+        name: &Utf8Path,
+        versions: &[(VersionAction, FileID)],
+    ) -> Result<(), B2RequestError> {
+        let Some(((_, current), older)) = versions.split_first() else {
             return Err(B2RequestError::FileNotFound(name.to_string()));
         };
 
         futures::stream::iter(older.iter().map(Ok::<_, B2RequestError>))
-            .try_for_each_concurrent(DELETE_CONCURRENCY, move |id| async move {
+            .try_for_each_concurrent(DELETE_CONCURRENCY, move |(_, id)| async move {
                 self.delete_version(name, id).await
             })
             .await?;
@@ -336,10 +357,26 @@ impl B2Client {
         self.delete_version(name, current).await
     }
 
+    /// Delete a file and its whole history, whether or not it is hidden.
+    ///
+    /// This is [`B2Client::delete_file`] for a bucket given by name. A file with no
+    /// versions is [`StorageErrorKind::NotFound`].
+    pub async fn delete_all_versions(
+        &self,
+        bucket: &str,
+        remote: &Utf8Path,
+    ) -> Result<(), StorageError> {
+        let bucket = auth!(self.get_bucket(bucket))
+            .await
+            .map_err(B2RequestError::unwrap_arc)?;
+        self.delete_file(bucket.id(), remote).await?;
+        Ok(())
+    }
+
     /// Hide a file, so that listings, metadata and downloads by name no longer find it.
     ///
     /// The old versions are kept, and still take up storage until a lifecycle rule or
-    /// [`Driver::delete`](storage_driver::Driver::delete) removes them. Hiding a file
+    /// [`B2Client::delete_all_versions`] removes them. Hiding a file
     /// which is already hidden does nothing. A file with no versions is
     /// [`StorageErrorKind::NotFound`].
     pub async fn hide_file(&self, bucket: &str, remote: &Utf8Path) -> Result<(), StorageError> {
@@ -878,17 +915,48 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn delete_after_hide_removes_the_hide_marker_too() {
+    async fn deleting_a_hidden_file_is_not_found() {
         let mock = Mock::new();
         upload(&mock, "foo");
+        upload(&mock, "foo");
+
+        let b2 = new_client(&mock);
+        b2.hide_file("b", "foo".into()).await.unwrap();
+
+        let error = b2.delete("b", "foo".into()).await.unwrap_err();
+        assert_eq!(error.kind(), StorageErrorKind::NotFound);
+
+        let mock = mock.lock().unwrap();
+        assert_eq!(mock.remaining(), ["foo hide", "foo upload", "foo upload"]);
+        assert!(mock.requests_to("b2_delete_file_version").is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn deleting_a_file_uploaded_again_after_hide_removes_its_history() {
+        let mock = Mock::new();
+        upload(&mock, "foo");
+        let b2 = new_client(&mock);
+        b2.hide_file("b", "foo".into()).await.unwrap();
+        upload(&mock, "foo");
+
+        b2.delete("b", "foo".into()).await.unwrap();
+
+        assert!(mock.lock().unwrap().remaining().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn delete_all_versions_removes_a_hidden_file() {
+        let mock = Mock::new();
         upload(&mock, "foo");
         upload(&mock, "bar");
 
         let b2 = new_client(&mock);
         b2.hide_file("b", "foo".into()).await.unwrap();
-        b2.delete("b", "foo".into()).await.unwrap();
-
+        b2.delete_all_versions("b", "foo".into()).await.unwrap();
         assert_eq!(mock.lock().unwrap().remaining(), ["bar upload"]);
+
+        let error = b2.delete_all_versions("b", "foo".into()).await.unwrap_err();
+        assert_eq!(error.kind(), StorageErrorKind::NotFound);
     }
 }
 

@@ -288,9 +288,13 @@ impl Driver for B2Client {
 
     /// Delete a file, including every version of it.
     ///
-    /// B2 keeps old versions and hide markers, so this removes the file's history
-    /// permanently, not only its current version. To hide a file and keep its history,
-    /// use [`B2Client::hide_file`] instead.
+    /// B2 keeps old versions, so this removes the file's history permanently, not only
+    /// its current version. To hide a file and keep its history, use
+    /// [`B2Client::hide_file`] instead.
+    ///
+    /// A hidden file is [`StorageErrorKind::NotFound`], as it is to the other
+    /// operations here, and its history is kept. Use [`B2Client::delete_all_versions`]
+    /// to remove it.
     async fn delete(&self, bucket: &str, remote: &Utf8Path) -> Result<(), StorageError> {
         let bucket_id = auth!(self.get_bucket(bucket))
             .await
@@ -298,7 +302,7 @@ impl Driver for B2Client {
             .id()
             .clone();
 
-        self.delete_file(&bucket_id, remote).await?;
+        self.delete_visible_file(&bucket_id, remote).await?;
         Ok(())
     }
 
