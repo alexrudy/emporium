@@ -1692,7 +1692,6 @@ version = "0.11.0"
 dependencies = [
  "api-client",
  "async-trait",
- "camino",
  "eyre",
  "http",
  "http-body-util",
@@ -1701,7 +1700,6 @@ dependencies = [
  "jiff",
  "serde",
  "serde_json",
- "storage",
  "tempfile",
  "thiserror",
  "tokio",
