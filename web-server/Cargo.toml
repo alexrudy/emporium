@@ -4,7 +4,9 @@ description = "Serve an axum router with hyperdriver: standard middleware and gr
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
+# The publishing job can't read `logrolling` from the registry, as another repository owns it.
+publish = false
 
 [features]
 tls-ring = ["hyperdriver/tls-ring"]

@@ -5,7 +5,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-publish = ["cellar"]
+publish.workspace = true
 
 [features]
 # `ConfigCommand`, a `config check` subcommand for a service's command line.

@@ -3,8 +3,9 @@ name = "tailscale"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "A minimal Tailscale API client and host tailnet address lookup"
+repository.workspace = true
 publish.workspace = true
+description = "A minimal Tailscale API client and host tailnet address lookup"
 
 [dependencies]
 api-client.workspace = true

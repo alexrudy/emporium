@@ -4,6 +4,7 @@ description = "rustls configurations for mutual TLS between services, from PEM f
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [features]

@@ -3,6 +3,8 @@ name = "storage-driver"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+publish.workspace = true
 description = "Traits that storage drivers implement to plug into the storage crate"
 
 [dependencies]

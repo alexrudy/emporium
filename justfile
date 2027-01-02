@@ -9,8 +9,12 @@
 tls := env("EMPORIUM_TLS", "tls-aws-lc")
 
 # Run all checks
-all: fmt check-all deny clippy examples docs test machete
+all: crate-names fmt check-all deny clippy examples docs test machete
     @echo "All checks passed 🍻"
+
+# Check that Cargo.lock takes none of our crate names from crates.io
+crate-names:
+    .github/check-crate-names.sh
 
 # Run formatting and clippy checks
 lint: fmt clippy

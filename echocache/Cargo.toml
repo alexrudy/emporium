@@ -3,8 +3,9 @@ name = "echocache"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "A simple cache for the results of async functions"
+repository.workspace = true
 publish.workspace = true
+description = "A simple cache for the results of async functions"
 
 [dependencies]
 tokio = { workspace = true, features = ["sync"] }

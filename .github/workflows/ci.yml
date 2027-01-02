@@ -13,8 +13,19 @@ env:
 # `rustup toolchain install` reads the version and components from
 # rust-toolchain.toml. What each job checks is defined in the justfile.
 jobs:
+  # Runs first, as the jobs which build would run a stranger's build script.
+  crate-names:
+    name: Crate names
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@v7
+      - name: Check Cargo.lock
+        run: .github/check-crate-names.sh
+
   recipes:
     name: ${{ matrix.name }}
+    needs: crate-names
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false

@@ -3,8 +3,9 @@ name = "onepassword"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Access 1Password secrets via the 1Password Connect API"
+repository.workspace = true
 publish.workspace = true
+description = "Access 1Password secrets via the 1Password Connect API"
 
 [dependencies]
 http.workspace = true

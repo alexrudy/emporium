@@ -3,8 +3,9 @@ name = "mailgun"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "A client for sending email with the Mailgun API"
+repository.workspace = true
 publish.workspace = true
+description = "A client for sending email with the Mailgun API"
 
 [dependencies]
 api-client.workspace = true

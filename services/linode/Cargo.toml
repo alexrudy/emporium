@@ -3,8 +3,9 @@ name = "linode"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "A client for the Linode API"
+repository.workspace = true
 publish.workspace = true
+description = "A client for the Linode API"
 
 [dependencies]
 api-client.workspace = true
