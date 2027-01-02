@@ -6,14 +6,10 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 use super::testing::{Authority, Usage};
 use super::*;
 
-// A dev-dependency on `aws-lc-rs` would turn on both backends for every crate when the workspace's
-// tests are built together, and the others need there to be one.
-#[expect(
-    deprecated,
-    reason = "ring lacks post-quantum algorithms, which don't matter here"
-)]
+// This must be the backend which the rest of the workspace's tests use: they are built together,
+// and other crates need there to be only one.
 fn provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 
 /// An authority for each side.
