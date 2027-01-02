@@ -23,13 +23,13 @@ async fn main() -> eyre::Result<()> {
     );
 
     let scope = octocat::TokenScope::full()
-        .only_repositories(["automoton"])?
+        .only_repositories(["emporium"])?
         .only_permissions(octocat::Permissions::new().with("contents", octocat::Access::Read))?;
-    let client = octocat::GithubClient::new(app, "linode-sokka", scope).await?;
+    let client = octocat::GithubClient::new(app, "alexrudy", scope).await?;
     let commit = client
         .get(&format!(
             "repos/{}/{}/commits/{}",
-            "linode-sokka", "automoton", "6377dc6de44e3557bfc1d0b186581d442a77f774"
+            "alexrudy", "emporium", "d74404e711c1710fee5486ea680295bc93d44aee"
         ))
         .send()
         .await
