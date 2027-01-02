@@ -97,3 +97,30 @@ jobs:
           package: docs
           binaries: |
             docs.tar.gz
+
+  # Publishes each crate that may go to the registry, unless its version is there already.
+  # Nothing here runs the crates' code, or a build script, as either could ask for a
+  # publishing token.
+  crates-publish:
+    name: Publish crates
+    needs: recipes
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    # Bastion only lets this environment publish.
+    environment: release
+    concurrency:
+      group: crates-publish
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@v7
+      - name: Install rust toolchain
+        run: rustup toolchain install
+      - name: Publish
+        env:
+          BASTION_URL: https://bastion.alexrudy.net
+          CARGO_REGISTRIES_CELLAR_INDEX: sparse+https://crates.alexrudy.tech/index/
+          CARGO_REGISTRIES_CELLAR_CREDENTIAL_PROVIDER: cargo:token
+        run: .github/publish-crates.sh
