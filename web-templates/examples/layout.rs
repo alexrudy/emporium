@@ -11,8 +11,9 @@ struct Pages;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let page =
-        Renderer::new::<Pages>()?.render("home.html", minijinja::context! { name => "Ada" })?;
+    let page = Renderer::new::<Pages>()?
+        .running("example", env!("CARGO_PKG_VERSION"))?
+        .render("home.html", minijinja::context! { name => "Ada" })?;
     let app = Router::new()
         .route("/", get(|| async { axum::response::Html(page) }))
         .merge(assets());
