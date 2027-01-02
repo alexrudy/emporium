@@ -4,18 +4,15 @@ use std::sync::Arc;
 
 use api_client::response::ResponseBodyExt as _;
 use eyre::Report;
-use jaws::crypto::rsa::{self, pkcs1::DecodeRsaPrivateKey};
 
 #[tokio::main]
 async fn main() -> eyre::Result<()> {
     tracing_subscriber::fmt::init();
 
-    let key = {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../.github/app-key.pem");
-
-        let dst = tokio::fs::read_to_string(path).await?;
-        rsa::PrivateKey::from_pkcs1_pem(&dst).expect("valid pkcs8 key")
-    };
+    let key = octocat::read_key_file(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../.github/app-key.pem"
+    ))?;
 
     let app = octocat::GithubApp::new(
         std::env::var("GITHUB_APP_ID").expect("GITHUB_APP_ID is set"),

@@ -16,8 +16,8 @@ use api_client::Secret;
 mod app;
 mod client;
 mod clients;
-pub mod config;
 mod error;
+mod key;
 pub mod models;
 mod scope;
 mod source;
@@ -27,10 +27,11 @@ mod tests;
 pub use crate::app::GithubApp;
 pub use crate::client::GithubClient;
 pub use crate::clients::Clients;
-pub use crate::config::{GithubAppConfig, GithubAppKey};
 pub use crate::error::{Error, ResponseError};
+pub use crate::key::{KeyFileError, read_key_file};
 pub use crate::scope::{Access, Permissions, ScopeError, TokenScope};
 pub use crate::source::{TokenSource, Transport};
+pub use jaws::crypto::rsa;
 
 /// Where the credentials helper keeps the state it needs to undo its changes.
 struct GithubCredentialHelperSettings {
