@@ -59,6 +59,17 @@ fn a_view_is_a_page_in_the_shared_layout() {
 }
 
 #[test]
+fn the_footer_says_which_version_is_running() {
+    let home = Home { name: "Ada" };
+    let page = renderer().view(&home).unwrap().0;
+    assert!(!page.contains("<footer"), "{page}");
+
+    let running = renderer().running("example", "1.2.3 (abc1234)").unwrap();
+    let page = running.view(&home).unwrap().0;
+    assert!(page.contains(">example 1.2.3 (abc1234)</footer>"), "{page}");
+}
+
+#[test]
 fn a_view_with_a_block_is_only_that_block() {
     let fragment = renderer().view(&Greeting { name: "Ada" }).unwrap().0;
 

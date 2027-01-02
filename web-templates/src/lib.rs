@@ -49,8 +49,16 @@
 //! | `nav`             | `<li class="nav-item">` links               | empty     |
 //! | `nav_end`         | The right of the bar, such as sign out      | empty     |
 //! | `content`         | The page                                    | empty     |
-//! | `footer`          | Below the page                              | empty     |
+//! | `footer`          | Below the page                              | the version |
 //! | `scripts`         | Scripts at the end of `<body>`              | empty     |
+//!
+//! The footer says which version is running, once the app has given it to
+//! [`Renderer::running`], and is at the bottom of the window on a short page. An
+//! app which anyone can reach may keep the version to those who have signed in:
+//!
+//! ```html
+//! {% block footer %}{% if user %}{{ super() }}{% endif %}{% endblock %}
+//! ```
 //!
 //! Any of the [Bootstrap Icons](https://icons.getbootstrap.com) is drawn by its
 //! name, as in `<i class="bi bi-gear" aria-hidden="true"></i>`. Browsers fetch the
@@ -156,6 +164,18 @@ impl Renderer {
     ) -> Result<Self, Error> {
         self.setup.push(Arc::new(setup));
         self.build()
+    }
+
+    /// Say in the shared layout's footer that `version` of the app `name` is running.
+    ///
+    /// Templates see these as `running.name` and `running.version`.
+    ///
+    /// # Errors
+    ///
+    /// If a template does not compile.
+    pub fn running(self, name: &str, version: &str) -> Result<Self, Error> {
+        let running = context! { name, version };
+        self.configure(move |env| env.add_global("running", running.clone()))
     }
 
     /// Render `view` as a page, or as its [`View::BLOCK`].
