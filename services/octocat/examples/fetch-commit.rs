@@ -22,9 +22,10 @@ async fn main() -> eyre::Result<()> {
         Arc::new(key),
     );
 
-    let client = app
-        .installation_for_repo("linode-sokka", "automoton")
-        .await?;
+    let scope = octocat::TokenScope::full()
+        .only_repositories(["automoton"])?
+        .only_permissions(octocat::Permissions::new().with("contents", octocat::Access::Read))?;
+    let client = octocat::GithubClient::new(app, "linode-sokka", scope).await?;
     let commit = client
         .get(&format!(
             "repos/{}/{}/commits/{}",
