@@ -9,7 +9,9 @@ description = "Compressed snapshots of SQLite databases in object storage, and r
 async-compression = { version = "0.4", features = ["tokio", "zstd"] }
 camino.workspace = true
 jiff.workspace = true
-rusqlite = "0.44"
+# A range, as only one version can link SQLite: this takes whichever the application's
+# other crates use.
+rusqlite = ">=0.40, <0.45"
 storage = { workspace = true }
 tempfile.workspace = true
 thiserror.workspace = true
@@ -17,7 +19,7 @@ tokio = { workspace = true, features = ["fs", "io-util", "rt", "time"] }
 tracing.workspace = true
 
 [dev-dependencies]
-rusqlite = { version = "0.44", features = ["bundled"] }
+rusqlite = { version = ">=0.40, <0.45", features = ["bundled"] }
 storage = { workspace = true, features = ["local"] }
 tokio = { workspace = true, features = ["macros", "rt"] }
 
