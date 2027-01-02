@@ -3,6 +3,8 @@ name = "storage"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+publish.workspace = true
 description = "Unified storage backends (local, memory, B2, 1Password) built on storage-driver"
 
 [dependencies]

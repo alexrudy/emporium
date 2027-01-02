@@ -26,7 +26,7 @@ version = "0.11.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/alexrudy/emporium"
-publish = false
+publish = ["cellar"]
 
 [workspace.dependencies]
 arc-swap = "1"
@@ -86,14 +86,17 @@ url = "2"
 zeroize = "1"
 
 # Workspace crates
-api-client = { path = "api-client" }
-echocache = { path = "echocache" }
-formdata = { path = "formdata" }
-secret = { path = "secret" }
-b2-client = { path = "services/b2-client" }
-onepassword = { path = "services/onepassword" }
-storage = { path = "storage" }
-storage-driver = { path = "storage-driver" }
+# A published crate needs a version and a registry for each of these. `registry-index` gives
+# the address itself: with `registry = "cellar"`, every project which takes one of these crates
+# from git would have to configure that name.
+api-client = { path = "api-client", version = "0.11.0", registry-index = "sparse+https://crates.alexrudy.tech/index/" }
+echocache = { path = "echocache", version = "0.11.0", registry-index = "sparse+https://crates.alexrudy.tech/index/" }
+formdata = { path = "formdata", version = "0.11.0", registry-index = "sparse+https://crates.alexrudy.tech/index/" }
+secret = { path = "secret", version = "0.11.0", registry-index = "sparse+https://crates.alexrudy.tech/index/" }
+b2-client = { path = "services/b2-client", version = "0.11.0", registry-index = "sparse+https://crates.alexrudy.tech/index/" }
+onepassword = { path = "services/onepassword", version = "0.11.0", registry-index = "sparse+https://crates.alexrudy.tech/index/" }
+storage = { path = "storage", version = "0.11.0", registry-index = "sparse+https://crates.alexrudy.tech/index/" }
+storage-driver = { path = "storage-driver", version = "0.11.0", registry-index = "sparse+https://crates.alexrudy.tech/index/" }
 telemetry = { path = "telemetry" }
 
 [workspace.dependencies.hyperdriver]

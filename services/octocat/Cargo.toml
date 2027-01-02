@@ -3,8 +3,9 @@ name = "octocat"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "A GitHub App client: installation tokens, API access, and git credential helpers"
+repository.workspace = true
 publish.workspace = true
+description = "A GitHub App client: installation tokens, API access, and git credential helpers"
 
 [dependencies]
 api-client.workspace = true

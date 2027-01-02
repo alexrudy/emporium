@@ -3,6 +3,8 @@ name = "api-client"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+publish.workspace = true
 description = "Building blocks for typed HTTP API clients: authentication, retries, timeouts, and pagination"
 
 [dependencies]

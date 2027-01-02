@@ -3,6 +3,8 @@ name = "b2-client"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+publish.workspace = true
 description = "A Backblaze B2 API client and storage driver"
 
 [dependencies]
