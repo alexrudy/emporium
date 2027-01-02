@@ -10,6 +10,7 @@ publish.workspace = true
 # `HttpTraceLayer`, which traces HTTP requests and names them by their `axum` route.
 axum = [
     "dep:axum",
+    "dep:bytes",
     "dep:http",
     "dep:http-body",
     "dep:pin-project",
@@ -19,6 +20,7 @@ axum = [
 
 [dependencies]
 axum = { workspace = true, optional = true }
+bytes = { workspace = true, optional = true }
 http = { workspace = true, optional = true }
 http-body = { workspace = true, optional = true }
 pin-project = { workspace = true, optional = true }
@@ -39,8 +41,10 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 futures.workspace = true
 http-body-util.workspace = true
+hyper = { workspace = true, features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["service", "tokio"] }
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["macros", "net", "rt"] }
 serde_json.workspace = true
 tempfile.workspace = true
 toml.workspace = true
