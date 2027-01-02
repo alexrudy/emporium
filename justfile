@@ -4,9 +4,9 @@
 # via hyperdriver, which needs exactly one backend: with none selected chateau
 # fails to compile, and with both (as `--all-features` enables) rustls panics at
 # runtime because it cannot pick a CryptoProvider. Override per run, e.g.
-# `just tls=tls-aws-lc test`.
+# `just tls=tls-ring test`.
 
-tls := env("EMPORIUM_TLS", "tls-ring")
+tls := env("EMPORIUM_TLS", "tls-aws-lc")
 
 # Run all checks
 all: fmt check-all deny clippy examples docs test machete
