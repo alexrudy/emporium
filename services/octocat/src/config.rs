@@ -45,22 +45,42 @@ pub enum AppKeyError {
     /// Error reading the key from a storage provider
     #[error("App Key from storage provider")]
     Storage(#[from] StorageError),
+
+    /// The key is in a storage provider, and none was given
+    #[error("App Key is in b2://{bucket}/{path}, and no storage provider was given")]
+    NoStorage {
+        /// Bucket containing the key
+        bucket: String,
+        /// Path to the key in the bucket
+        path: Utf8PathBuf,
+    },
 }
 
 impl GithubApp {
+    /// Create a new GithubApp whose key is in a PEM file.
+    pub fn from_key_file(
+        app_id: impl Into<String>,
+        path: impl AsRef<Utf8Path>,
+    ) -> Result<Self, FileError> {
+        let key = rsa_key_from_file(path.as_ref())?;
+        Ok(GithubApp::new(app_id.into(), Arc::new(key)))
+    }
+
     /// Create a new GithubApp from a GithubAppConfig
     ///
-    /// This method is async to support downloading the key from a cloud storage provider.
+    /// `storage` is only needed for a key which is not in a file. This method is
+    /// async to support downloading the key from a cloud storage provider.
     pub async fn from_config(
         config: &GithubAppConfig,
-        storage: &Storage,
+        storage: Option<&Storage>,
     ) -> Result<Self, AppKeyError> {
         match &config.signing_key {
-            GithubAppKey::File(path) => {
-                let key = rsa_key_from_file(path).map_err(AppKeyError::File)?;
-                Ok(GithubApp::new(config.app_id.clone(), Arc::new(key)))
-            }
+            GithubAppKey::File(path) => Ok(Self::from_key_file(config.app_id.clone(), path)?),
             GithubAppKey::B2 { path, bucket } => {
+                let storage = storage.ok_or_else(|| AppKeyError::NoStorage {
+                    bucket: bucket.clone(),
+                    path: path.clone(),
+                })?;
                 let key = rsa_key_from_storage(storage, bucket, path).await?;
                 Ok(GithubApp::new(config.app_id.clone(), Arc::new(key)))
             }
