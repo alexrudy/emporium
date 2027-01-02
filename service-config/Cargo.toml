@@ -4,7 +4,8 @@ description = "Load a service's TOML configuration, reporting settings it doesn'
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
+publish = ["cellar"]
 
 [features]
 # `ConfigCommand`, a `config check` subcommand for a service's command line.
